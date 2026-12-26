@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kirrautomat – Firmware aufspielen</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+  body { margin: 0; background: #1c1c1c; color: #e0e0e0; font-family: -apple-system, "Segoe UI", Inter, sans-serif; line-height: 1.6; }
+  header { background: #23432a; padding: 24px 20px; }
+  header small { color: #a5d6a7; letter-spacing: .06em; font-weight: 500; }
+  h1 { margin: 4px 0 0; font-size: 24px; color: #fff; }
+  main { max-width: 680px; margin: 0 auto; padding: 24px 20px 48px; }
+  .card { background: #2d2d2d; border-radius: 16px; padding: 20px; margin-bottom: 16px; }
+  h2 { margin: 0 0 8px; font-size: 17px; color: #fff; }
+  ol { padding-left: 20px; margin: 0; }
+  li { margin-bottom: 6px; }
+  .muted { color: #aaa; font-size: 14px; }
+  .warn { color: #FFC107; }
+  esp-web-install-button button { min-height: 52px; padding: 0 28px; background: #2e7d32; color: #fff; border: none; border-radius: 12px; font-size: 17px; font-weight: 600; cursor: pointer; }
+  code { background: #1a1a1a; padding: 1px 6px; border-radius: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <small>BOARLYTICS · KIRRAUTOMAT</small>
+  <h1>Firmware aufspielen</h1>
+</header>
+<main>
+  <div class="card">
+    <h2>Vorher</h2>
+    <ol>
+      <li>SIM-Karte steckt, LTE-Antenne am Anschluss für LTE (nicht GPS).</li>
+      <li>18650-Akku eingelegt und Schalter auf dem Board an.</li>
+      <li><span class="warn">Streuer leer machen oder Eimer unterstellen:</span> der Motortest läuft ca. 6 Sekunden.</li>
+      <li>Board per USB-C an den PC. Browser: Chrome oder Edge.</li>
+    </ol>
+  </div>
+  <div class="card">
+    <h2>Installieren</h2>
+    <p class="muted">Version: __VERSION__</p>
+    <esp-web-install-button manifest="manifest.json">
+      <button slot="activate">Firmware installieren</button>
+      <span slot="unsupported">Dieser Browser kann keine Geräte über USB ansprechen. Bitte Chrome oder Edge am PC verwenden.</span>
+      <span slot="not-allowed">Das funktioniert nur über eine sichere Verbindung (https).</span>
+    </esp-web-install-button>
+    <p class="muted">Erscheint kein Gerät in der Liste, fehlt meist der USB-Treiber des Boards (CH9102 oder CP210x).</p>
+  </div>
+  <div class="card">
+    <h2>Danach</h2>
+    <ol>
+      <li>Im Fenster „Logs &amp; Console“ wählen. Dort erscheinen alle Meldungen.</li>
+      <li>Der Netztest startet automatisch und dauert bis zu 3 Minuten.</li>
+      <li>BOOT-Taste auf dem Board drücken: Motortest mit 40, 70 und 100 % Streuweite.</li>
+      <li>Die Ausgabe kopieren oder abfotografieren und an Claude schicken.</li>
+    </ol>
+  </div>
+</main>
+</body>
+</html>

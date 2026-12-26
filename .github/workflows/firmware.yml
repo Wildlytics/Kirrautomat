@@ -1,0 +1,87 @@
+name: Firmware bauen und Flash-Seite bereitstellen
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "firmware/**"
+      - "web/flash/**"
+      - ".github/workflows/firmware.yml"
+  pull_request:
+    paths:
+      - "firmware/**"
+      - "web/flash/**"
+      - ".github/workflows/firmware.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
+
+      - name: PlatformIO installieren
+        run: pip install platformio
+
+      - name: Firmware bauen
+        run: pio run -d firmware -e t-sim7000g
+
+      - name: Komplett-Image erzeugen (Bootloader + Partitionen + App)
+        run: |
+          B=firmware/.pio/build/t-sim7000g
+          python ~/.platformio/packages/tool-esptoolpy/esptool.py --chip esp32 merge_bin \
+            -o "$B/kirrautomat.bin" \
+            0x1000 "$B/bootloader.bin" \
+            0x8000 "$B/partitions.bin" \
+            0xe000 ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin \
+            0x10000 "$B/firmware.bin"
+          ls -l "$B/kirrautomat.bin"
+
+      - name: Flash-Seite vorbereiten
+        run: |
+          mkdir -p _site
+          cp web/flash/* _site/
+          cp firmware/.pio/build/t-sim7000g/kirrautomat.bin _site/
+          VERSION="$(grep -o 'FW_VERSION "[^"]*"' firmware/include/config.h | cut -d'"' -f2) (${GITHUB_SHA::7})"
+          sed -i "s/__VERSION__/${VERSION}/g" _site/manifest.json _site/index.html
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kirrautomat-firmware
+          path: _site/kirrautomat.bin
+
+      - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: _site
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
