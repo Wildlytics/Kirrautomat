@@ -1,13 +1,108 @@
 // Kirrautomat – Inbetriebnahme-Firmware
-// Prüft Netz, Spannungen und Motor. Alle Ausgaben auf der seriellen
-// Konsole mit 115200 Baud (z. B. „Logs & Console“ auf der Flash-Seite).
+// Prüft Netz, Spannungen und Motor. Ausgaben: USB-Konsole (115200 Baud),
+// Flash-Speicher (Befehl 'd') und Handy-Protokoll über ntfy.sh.
 
 #include <Arduino.h>
 #include "config.h"
 #include <TinyGsmClient.h>
 #include <ArduinoHttpClient.h>
+#include <LittleFS.h>
+#include <esp_system.h>
 
-#define SerialMon Serial
+// ---------------------------------------------------------------------------
+// Protokoll: jede Ausgabe geht an USB, in den Flash-Speicher (bleibt auch
+// ohne Strom erhalten) und in einen Puffer, der per LTE ans Handy geht
+// (ntfy.sh). Zwei Programmteile schreiben gleichzeitig (Taste/Motor und
+// Netz), deshalb ist der Zugriff gesperrt (Mutex).
+// ---------------------------------------------------------------------------
+class TeeLog : public Print {
+ public:
+  bool fsOk = false;
+  bool truncated = false;
+  String remoteBuf;
+  TaskHandle_t quietTask = nullptr;       // dieser Task schreibt nur an USB
+  TaskHandle_t remoteMuteTask = nullptr;  // dieser Task schreibt nicht ans Handy
+
+  void begin() { mtx = xSemaphoreCreateRecursiveMutex(); }
+  void lock() { if (mtx) xSemaphoreTakeRecursive(mtx, portMAX_DELAY); }
+  void unlock() { if (mtx) xSemaphoreGiveRecursive(mtx); }
+
+  size_t write(uint8_t c) override {
+    lock();
+    put(c);
+    unlock();
+    return 1;
+  }
+  size_t write(const uint8_t *buf, size_t n) override {
+    lock();
+    for (size_t i = 0; i < n; i++) put(buf[i]);
+    unlock();
+    return n;
+  }
+
+ private:
+  SemaphoreHandle_t mtx = nullptr;
+  String line;
+  bool lineStart = true;
+
+  void put(uint8_t c) {
+    Serial.write(c);
+    TaskHandle_t me = xTaskGetCurrentTaskHandle();
+    if (me == quietTask || c == '\r') return;
+    bool toRemote = (me != remoteMuteTask);
+    if (lineStart) {
+      char pre[16];
+      snprintf(pre, sizeof(pre), "[%lus] ", (unsigned long)(millis() / 1000));
+      line += pre;
+      if (toRemote) addRemote(pre);
+      lineStart = false;
+    }
+    line += (char)c;
+    if (toRemote) addRemote((char)c);
+    if (c == '\n') {
+      if (fsOk) appendLine();
+      line = "";
+      lineStart = true;
+    }
+  }
+  void addRemote(const char *t) { while (*t) addRemote(*t++); }
+  void addRemote(char c) {
+    if (remoteBuf.length() < REMOTE_BUF_MAX) remoteBuf += c;
+    else truncated = true;
+  }
+  void appendLine() {
+    File f = LittleFS.open("/log.txt", FILE_APPEND);
+    if (!f) return;
+    f.print(line);
+    size_t sz = f.size();
+    f.close();
+    if (sz > LOG_MAX_BYTES) {  // alte Hälfte aufheben, neue Datei beginnen
+      LittleFS.remove("/log_alt.txt");
+      LittleFS.rename("/log.txt", "/log_alt.txt");
+    }
+  }
+};
+TeeLog Log;
+#define SerialMon Log
+
+static String g_topic;                    // ntfy-Thema, aus der Chip-Nummer gebildet
+static volatile uint8_t g_ledMode = 1;    // 1 schnell = Netz arbeitet, 2 langsam = bereit, 3 flackern = Motor
+static volatile bool g_netBusy = false;
+static volatile bool g_motorRequest = false;
+static volatile bool g_networkRequest = false;
+static volatile bool g_motorLogPending = false;
+
+static void ledTask(void *) {
+  pinMode(PIN_LED, OUTPUT);
+  bool on = false;
+  for (;;) {
+    uint8_t m = g_ledMode;
+    on = !on;
+    digitalWrite(PIN_LED, on);
+    vTaskDelay(pdMS_TO_TICKS(m == 3 ? 50 : (m == 1 ? 200 : 1000)));
+  }
+}
+
 HardwareSerial SerialAT(1);
 TinyGsm modem(SerialAT);
 TinyGsmClient gsmClient(modem);
@@ -240,7 +335,7 @@ static void networkTest() {
     SerialMon.println(F("FEHLER: SIM nicht bereit. Steckt die SIM richtig herum?"));
     return;
   }
-  SerialMon.printf("ICCID: %s\n", modem.getSimCCID().c_str());
+  Serial.printf("ICCID: %s (nur hier am USB)\n", modem.getSimCCID().c_str());
 
   // 1. Versuch: nur LTE-M, APN vorab gesetzt, nur die deutschen LTE-M-Bänder
   SerialMon.printf("\n--- Versuch 1: nur LTE-M (max. %lu min) ---\n", (unsigned long)(LTE_WAIT_MS / 60000UL));
@@ -290,10 +385,172 @@ static void networkTest() {
 }
 
 // ---------------------------------------------------------------------------
+// Handy-Protokoll per ntfy.sh (unverschlüsselt, nur für die Inbetriebnahme;
+// es enthält keine Schlüssel und keine SIM-Nummer)
+// ---------------------------------------------------------------------------
+static int postNtfy(const String &title, const String &body) {
+  HttpClient http(gsmClient, NTFY_HOST, 80);
+  String path = String("/") + g_topic;
+  http.beginRequest();
+  int err = http.post(path.c_str());
+  if (err != 0) {
+    http.stop();
+    return err;
+  }
+  http.sendHeader("Title", title.c_str());
+  http.sendHeader("Content-Type", "text/plain; charset=utf-8");
+  http.sendHeader("Content-Length", (int)body.length());
+  http.beginBody();
+  http.print(body);
+  http.endRequest();
+  int status = http.responseStatusCode();
+  http.stop();
+  return status;
+}
+
+static bool sendRemoteLog(const char *title) {
+  Log.lock();
+  String all = Log.remoteBuf;
+  bool cut = Log.truncated;
+  Log.remoteBuf = "";
+  Log.truncated = false;
+  Log.unlock();
+  if (all.length() == 0) return true;
+  if (cut) all += "\n... gekürzt. Alles steht im Speicher des Boards (am PC 'd' tippen).\n";
+
+  Log.remoteMuteTask = xTaskGetCurrentTaskHandle();  // eigene AT-Zeilen nicht mitschicken
+  bool ok = false;
+  size_t pos = 0;
+  if (modem.isNetworkConnected() && dataConnect()) {
+    // ntfy nimmt Texte bis ca. 4 KB direkt an – größere Protokolle in Teilen
+    int parts = (all.length() + REMOTE_CHUNK - 1) / REMOTE_CHUNK;
+    int part = 1;
+    ok = true;
+    while (pos < all.length()) {
+      size_t end = pos + REMOTE_CHUNK;
+      if (end >= all.length()) end = all.length();
+      else {
+        int nl = all.lastIndexOf('\n', end);
+        if (nl > (int)pos) end = nl + 1;
+      }
+      String t = title;
+      if (parts > 1) t += " (" + String(part) + "/" + String(parts) + ")";
+      int st = postNtfy(t, all.substring(pos, end));
+      SerialMon.printf("Handy-Protokoll Teil %d gesendet: Status %d\n", part, st);
+      if (st != 200) {
+        ok = false;
+        break;
+      }
+      pos = end;
+      part++;
+    }
+  } else {
+    SerialMon.println(F("Handy-Protokoll: kein Netz. Liegt im Speicher des Boards."));
+  }
+  dataDisconnect();
+  Log.remoteMuteTask = nullptr;
+  if (!ok) {  // Ungesendetes aufheben, geht beim nächsten Mal mit
+    Log.lock();
+    String rest = all.substring(pos) + Log.remoteBuf;
+    if (rest.length() > REMOTE_BUF_MAX) {
+      rest = rest.substring(rest.length() - REMOTE_BUF_MAX);
+      Log.truncated = true;
+    }
+    Log.remoteBuf = rest;
+    Log.unlock();
+  }
+  return ok;
+}
+
+static void dumpStoredLog() {
+  Log.quietTask = xTaskGetCurrentTaskHandle();
+  const char *files[] = {"/log_alt.txt", "/log.txt"};
+  for (const char *name : files) {
+    File f = LittleFS.open(name, FILE_READ);
+    if (!f) continue;
+    Serial.printf("\n----- %s (%u Bytes) -----\n", name, (unsigned)f.size());
+    while (f.available()) Serial.write(f.read());
+    f.close();
+  }
+  Serial.println(F("----- Ende des gespeicherten Protokolls -----"));
+  Log.quietTask = nullptr;
+}
+
+static const char *resetReason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:   return "Einschalten oder RST-Taste";
+    case ESP_RST_EXT:       return "externer Reset";
+    case ESP_RST_SW:        return "Neustart durch Programm";
+    case ESP_RST_PANIC:     return "ABSTURZ";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:       return "WATCHDOG (Programm hing)";
+    case ESP_RST_BROWNOUT:  return "UNTERSPANNUNG (Brownout) - 18650 schwach oder Stoerung vom Motor";
+    case ESP_RST_DEEPSLEEP: return "Aufwachen aus Tiefschlaf";
+    default:                return "unbekannt";
+  }
+}
+
 static void printHelp() {
-  SerialMon.println(F("\nBedienung: BOOT-Taste kurz = Motortest | BOOT-Taste 3 s halten = Netztest neu"));
-  SerialMon.println(F("Oder tippen: 'm' Motortest | 'n' Netztest | 's' Status"));
-  SerialMon.println(F("Alle 10 s erscheint eine Statuszeile.\n"));
+  SerialMon.println(F("\nBedienung: BOOT-Taste kurz = Motortest (geht jederzeit) | BOOT 3 s halten = Netztest neu"));
+  SerialMon.println(F("Am PC tippen: 'm' Motortest | 'n' Netztest | 's' Status | 'd' gespeichertes Protokoll | 'x' Protokoll loeschen"));
+  SerialMon.println(F("LED: schnell blinken = Netz arbeitet | langsam blinken = bereit | flackern = Motor laeuft"));
+  SerialMon.printf("Handy-Protokoll: https://ntfy.sh/%s\n\n", g_topic.c_str());
+}
+
+// ---------------------------------------------------------------------------
+// Taste und Motor laufen in einem eigenen Task: Der Motortest geht damit
+// auch, während das Modem noch das Netz sucht.
+// ---------------------------------------------------------------------------
+static bool buttonPressedClean() {
+  for (int i = 0; i < 10; i++) {
+    if (digitalRead(PIN_BOOT) != LOW) return false;
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+  return true;
+}
+
+static void buttonMotorTask(void *) {
+  bool armed = false;
+  uint32_t lockUntil = 0;
+  for (;;) {
+    if (digitalRead(PIN_BOOT) == HIGH) armed = true;
+    if (armed && millis() > lockUntil && buttonPressedClean()) {
+      armed = false;
+      uint32_t pressed = millis();
+      while (digitalRead(PIN_BOOT) == LOW && millis() - pressed < LONG_PRESS_MS) vTaskDelay(pdMS_TO_TICKS(10));
+      bool longPress = millis() - pressed >= LONG_PRESS_MS;
+      while (digitalRead(PIN_BOOT) == LOW) vTaskDelay(pdMS_TO_TICKS(10));
+      if (longPress) {
+        SerialMon.println(F("BOOT-Taste 3 s gehalten -> Netztest angefordert"));
+        g_networkRequest = true;
+      } else {
+        SerialMon.println(F("BOOT-Taste kurz gedrueckt -> Motortest"));
+        g_motorRequest = true;
+      }
+      lockUntil = millis() + 2000;
+    }
+    if (g_motorRequest) {
+      g_motorRequest = false;
+      g_ledMode = 3;
+      motorTest();
+      g_ledMode = g_netBusy ? 1 : 2;
+      printStatus();
+      g_motorLogPending = true;
+      lockUntil = millis() + 2000;
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+}
+
+static void runNetworkTest(const char *title) {
+  g_netBusy = true;
+  g_ledMode = 1;
+  networkTest();
+  printStatus();
+  sendRemoteLog(title);
+  g_netBusy = false;
+  g_ledMode = 2;
 }
 
 void setup() {
@@ -309,56 +566,68 @@ void setup() {
   pinMode(PIN_BOOT, INPUT_PULLUP);
   analogSetAttenuation(ADC_11db);
 
-  SerialMon.begin(115200);
+  Serial.begin(115200);
+  Log.begin();
+  xTaskCreate(ledTask, "led", 2048, nullptr, 1, nullptr);
   delay(1500);
+  Log.fsOk = LittleFS.begin(true);  // beim ersten Start wird der Speicher formatiert
+  char topic[40];
+  snprintf(topic, sizeof(topic), "kirrautomat-%012llx", (unsigned long long)ESP.getEfuseMac());
+  g_topic = topic;
+
   SerialMon.println(F("\n========================================"));
   SerialMon.printf("Kirrautomat Inbetriebnahme %s\n", FW_VERSION);
   SerialMon.println(F("Board: LilyGO T-SIM7000G"));
+  SerialMon.printf("Neustart-Grund: %s\n", resetReason());
+  SerialMon.printf("Protokoll-Speicher: %s\n", Log.fsOk ? "OK" : "FEHLER");
+  SerialMon.printf(">>> Handy-Protokoll: https://ntfy.sh/%s\n", g_topic.c_str());
   SerialMon.println(F("========================================"));
   printStatus();
-  networkTest();
-  printHelp();
-}
 
-// BOOT-Taste: nur ein sauberer Druck zählt (50 ms durchgehend gedrückt),
-// die Taste muss vorher losgelassen gewesen sein, und nach jedem Test
-// sind 2 s Pause. So lösen Störungen vom Motor keinen neuen Test aus.
-static bool buttonPressedClean() {
-  for (int i = 0; i < 10; i++) {
-    if (digitalRead(PIN_BOOT) != LOW) return false;
-    delay(5);
-  }
-  return true;
+  // ab hier reagiert die BOOT-Taste – auch während des Netztests
+  xTaskCreate(buttonMotorTask, "taste", 4096, nullptr, 2, nullptr);
+  SerialMon.println(F("BOOT-Taste ist bereit (Motortest)."));
+
+  runNetworkTest("Kirrautomat: Start und Netztest");
+  printHelp();
 }
 
 void loop() {
   static uint32_t lastStatus = 0;
-  static uint32_t lockUntil = 0;
-  static bool armed = false;
 
-  if (digitalRead(PIN_BOOT) == HIGH) armed = true;
-  if (armed && millis() > lockUntil && buttonPressedClean()) {
-    armed = false;
-    uint32_t pressed = millis();
-    while (digitalRead(PIN_BOOT) == LOW && millis() - pressed < LONG_PRESS_MS) delay(10);
-    bool longPress = millis() - pressed >= LONG_PRESS_MS;
-    while (digitalRead(PIN_BOOT) == LOW) delay(10);  // warten, bis losgelassen
-    if (longPress) networkTest();
-    else motorTest();
-    lockUntil = millis() + 2000;
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == 'm' || c == 'M') g_motorRequest = true;
+    else if (c == 'n' || c == 'N' || c == 'l' || c == 'L') g_networkRequest = true;
+    else if (c == 's' || c == 'S') printStatus();
+    else if (c == 'd' || c == 'D') dumpStoredLog();
+    else if (c == 'x' || c == 'X') {
+      LittleFS.remove("/log.txt");
+      LittleFS.remove("/log_alt.txt");
+      SerialMon.println(F("Gespeichertes Protokoll geloescht."));
+    } else if (c == 'h' || c == 'H' || c == '?') printHelp();
   }
 
-  while (SerialMon.available()) {
-    char c = (char)SerialMon.read();
-    if (c == 'm' || c == 'M') motorTest();
-    else if (c == 'n' || c == 'N' || c == 'l' || c == 'L') networkTest();
-    else if (c == 's' || c == 'S') printStatus();
-    else if (c == 'h' || c == 'H' || c == '?') printHelp();
+  if (g_networkRequest) {
+    g_networkRequest = false;
+    runNetworkTest("Kirrautomat: Netztest");
+  }
+
+  // Motortest fertig -> Ergebnis ans Handy (nicht während der Motor läuft)
+  if (g_motorLogPending && g_ledMode != 3) {
+    g_motorLogPending = false;
+    g_netBusy = true;
+    g_ledMode = 1;
+    sendRemoteLog("Kirrautomat: Motortest");
+    g_netBusy = false;
+    g_ledMode = 2;
   }
 
   if (millis() - lastStatus > 10000UL) {
     lastStatus = millis();
+    Log.quietTask = xTaskGetCurrentTaskHandle();  // Statuszeile alle 10 s nur am USB
     printStatus();
+    Log.quietTask = nullptr;
   }
   delay(20);
 }

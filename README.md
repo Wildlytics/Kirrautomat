@@ -37,3 +37,15 @@ Geheimnisse (Schlüssel, Passwörter) kommen nie in dieses Repo. Es ist öffentl
 - Statuszeile alle 10 s: 18650, Solar, Motor-Akku und die möglichen Messpins 32/33/34/39.
 - BOOT-Taste kurz oder `m`: Motortest mit 40/70/100 % (ca. 6 s).
 - BOOT-Taste 3 s halten oder `n`: Netztest neu starten.
+- Die BOOT-Taste reagiert ab ca. 3 s nach dem Start, auch während der Netztest läuft.
+- LED: schnell blinken = Netz arbeitet, langsam blinken = bereit, flackern = Motor läuft.
+
+### Protokoll ohne PC
+
+- **Handy:** Nach Netztest und nach jedem Motortest schickt das Board sein Protokoll an
+  `https://ntfy.sh/kirrautomat-<Chip-Nummer>` (Adresse steht beim Start in der USB-Konsole).
+  Öffnen im Handy-Browser oder in der App „ntfy“. Unverschlüsselt, nur für die Inbetriebnahme;
+  SIM-Nummer und Schlüssel werden nicht gesendet.
+- **Speicher:** Alles wird zusätzlich im Flash des Boards abgelegt, auch über Neustarts und
+  Unterspannung hinweg. Am PC `d` tippen zum Auslesen, `x` zum Löschen.
+- Beim Start steht der Neustart-Grund im Protokoll (z. B. Unterspannung durch den Motor).
