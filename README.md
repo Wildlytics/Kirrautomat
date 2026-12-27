@@ -35,4 +35,5 @@ Geheimnisse (Schlüssel, Passwörter) kommen nie in dieses Repo. Es ist öffentl
 
 - Netztest beim Start: Modem, SIM, Netz (LTE-M/NB-IoT, Bänder 3/8/20, sonst 2G-Rückfall), Signal, Datenverbindung, Testabruf.
 - Statuszeile alle 10 s: 18650, Solar, Motor-Akku und die möglichen Messpins 32/33/34/39.
-- BOOT-Taste oder `m`: Motortest mit 40/70/100 % (ca. 6 s).
+- BOOT-Taste kurz oder `m`: Motortest mit 40/70/100 % (ca. 6 s).
+- BOOT-Taste 3 s halten oder `l`: LTE-M-Diagnose (bis 10 min Suche nur LTE-M, danach Liste der sichtbaren Netze).

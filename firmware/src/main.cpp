@@ -32,12 +32,18 @@ static float solarVolts() { return readMilliVolts(PIN_SOLAR_ADC) * BAT_DIVIDER /
 static float motorBatteryVolts() { return readMilliVolts(PIN_MOTOR_ADC) * MOTOR_DIVIDER / 1000.0f; }
 
 static void printStatus() {
-  SerialMon.printf("Status | 18650: %.2f V | Solar: %.2f V | Motor-Akku (GPIO%d): %.2f V | Suche:",
-                   batteryVolts(), solarVolts(), PIN_MOTOR_ADC, motorBatteryVolts());
+  float rawBat = readMilliVolts(PIN_BAT_ADC);
+  SerialMon.printf("Status | 18650: %.2f V (roh %.0f mV an GPIO%d) | Solar: %.2f V", rawBat * BAT_DIVIDER / 1000.0f,
+                   rawBat, PIN_BAT_ADC, solarVolts());
+#if MOTOR_SENSOR_INSTALLED
+  SerialMon.printf(" | Motor-Akku (GPIO%d): %.2f V | Suche:", PIN_MOTOR_ADC, motorBatteryVolts());
   for (int i = 0; i < ADC_CANDIDATE_COUNT; i++) {
     int pin = ADC_CANDIDATES[i];
     SerialMon.printf(" G%d=%.2fV", pin, readMilliVolts(pin) * MOTOR_DIVIDER / 1000.0f);
   }
+#else
+  SerialMon.print(" | Motor-Akku: Sensor nicht angeschlossen");
+#endif
   SerialMon.println();
 }
 
@@ -54,12 +60,15 @@ static void motorStop() { motorSetPercent(0); }
 
 static void motorTest() {
   SerialMon.println(F("\n=== Motortest (ca. 6 s) ==="));
+#if MOTOR_SENSOR_INSTALLED
   SerialMon.printf("Motor-Akku vorher: %.2f V\n", motorBatteryVolts());
+#endif
   const uint8_t levels[] = {40, 70, 100};
   motorSetPercent(100);
   delay(KICK_MS);  // Anlauf mit voller Spannung
   for (uint8_t lv : levels) {
     motorSetPercent(lv);
+#if MOTOR_SENSOR_INSTALLED
     float vmin = 99.0f;
     uint32_t t0 = millis();
     while (millis() - t0 < STEP_MS) {
@@ -68,10 +77,18 @@ static void motorTest() {
       delay(50);
     }
     SerialMon.printf("Weite %3u %%: Motor-Akku unter Last min. %.2f V\n", lv, vmin);
+#else
+    SerialMon.printf("Weite %3u %% (%u s)\n", lv, (unsigned)(STEP_MS / 1000));
+    delay(STEP_MS);
+#endif
   }
   motorStop();
   delay(300);
+#if MOTOR_SENSOR_INSTALLED
   SerialMon.printf("Motor aus. Motor-Akku nachher: %.2f V\n", motorBatteryVolts());
+#else
+  SerialMon.println(F("Motor aus."));
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -180,10 +197,54 @@ static void networkTest() {
   SerialMon.println(F("Netztest fertig."));
 }
 
+// Sucht bis zu 10 min nur nach LTE-M und listet danach die sichtbaren Netze.
+static void lteDiagnose() {
+  SerialMon.println(F("\n=== LTE-M-Diagnose (bis 10 min, danach Netzliste bis 3 min) ==="));
+  if (!modemPowerOn()) {
+    SerialMon.println(F("FEHLER: Modem antwortet nicht."));
+    return;
+  }
+  modem.gprsDisconnect();
+  modem.setNetworkMode(38);   // nur LTE
+  modem.setPreferredMode(1);  // nur LTE-M (CAT-M)
+  printAt("+CBANDCFG?");
+  printAt("+CFUN=0");
+  delay(2000);
+  printAt("+CFUN=1");
+  uint32_t t0 = millis();
+  bool ok = false;
+  while (millis() - t0 < DIAG_WAIT_MS) {
+    SerialMon.printf("[%3lu s] CSQ %d | ", (unsigned long)((millis() - t0) / 1000), modem.getSignalQuality());
+    printAt("+CPSI?");
+    if (modem.isNetworkConnected()) {
+      ok = true;
+      break;
+    }
+    delay(15000);
+  }
+  if (ok) {
+    SerialMon.printf("OK: LTE-M nach %lu s\n", (unsigned long)((millis() - t0) / 1000));
+    SerialMon.printf("Betreiber: %s\n", modem.getOperator().c_str());
+    printAt("+CEREG?");
+    printAt("+CPSI?");
+  } else {
+    SerialMon.println(F("Kein LTE-M. Liste sichtbare Netze (dauert bis 3 min)..."));
+    String res;
+    modem.sendAT("+COPS=?");
+    modem.waitResponse(180000L, res);
+    res.trim();
+    SerialMon.printf("AT+COPS=? -> %s\n", res.c_str());
+    SerialMon.println(F("(Letzte Zahl je Netz: 0 = 2G, 7 = LTE-M, 9 = NB-IoT)"));
+  }
+  modem.setNetworkMode(2);  // wieder automatisch mit 2G-Rückfall
+  SerialMon.println(F("LTE-M-Diagnose fertig."));
+}
+
 // ---------------------------------------------------------------------------
 static void printHelp() {
-  SerialMon.println(F("\nBedienung: BOOT-Taste oder 'm' = Motortest | 'n' = Netztest | 's' = Status"));
-  SerialMon.println(F("Alle 10 s erscheint eine Statuszeile mit den Spannungen.\n"));
+  SerialMon.println(F("\nBedienung: BOOT-Taste kurz = Motortest | BOOT-Taste 3 s halten = LTE-M-Diagnose"));
+  SerialMon.println(F("Oder tippen: 'm' Motortest | 'l' LTE-M-Diagnose | 'n' Netztest | 's' Status"));
+  SerialMon.println(F("Alle 10 s erscheint eine Statuszeile.\n"));
 }
 
 void setup() {
@@ -216,13 +277,19 @@ void loop() {
   static uint32_t lastButton = 0;
 
   if (digitalRead(PIN_BOOT) == LOW && millis() - lastButton > 1000) {
+    uint32_t pressed = millis();
+    while (digitalRead(PIN_BOOT) == LOW && millis() - pressed < LONG_PRESS_MS) delay(10);
+    bool longPress = millis() - pressed >= LONG_PRESS_MS;
+    while (digitalRead(PIN_BOOT) == LOW) delay(10);  // warten, bis losgelassen
     lastButton = millis();
-    motorTest();
+    if (longPress) lteDiagnose();
+    else motorTest();
   }
 
   while (SerialMon.available()) {
     char c = (char)SerialMon.read();
     if (c == 'm' || c == 'M') motorTest();
+    else if (c == 'l' || c == 'L') lteDiagnose();
     else if (c == 'n' || c == 'N') networkTest();
     else if (c == 's' || c == 'S') printStatus();
     else if (c == 'h' || c == 'H' || c == '?') printHelp();
