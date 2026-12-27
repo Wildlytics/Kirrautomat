@@ -5,7 +5,7 @@
 // Board: LilyGO T-SIM7000G (ESP32-WROVER-B), Pins laut LilyGO-Wiki
 // ---------------------------------------------------------------------------
 
-#define FW_VERSION "0.1.6-motormessung"
+#define FW_VERSION "0.1.7-messmodus"
 
 // Modem SIM7000G
 #define UART_BAUD      115200
@@ -58,3 +58,6 @@
 #define LOG_MAX_BYTES 65536       // Flash-Protokoll: 2 Dateien à 64 KB
 #define SEND_PIECE 1000          // Bytes je Sendebefehl ans Modem
 #define FULL_MS 10000            // Motortest: Dauer Vollgas zum Nachmessen
+#define AUTO_MOTOR_RUNS 5        // Messmodus: so oft startet der Motortest von selbst (0 = aus)
+#define AUTO_FIRST_MS 30000UL    // erster automatischer Test 30 s nach dem Start
+#define AUTO_EVERY_MS 60000UL    // danach jede Minute

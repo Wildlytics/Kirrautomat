@@ -511,7 +511,16 @@ static bool buttonPressedClean() {
 static void buttonMotorTask(void *) {
   bool armed = false;
   uint32_t lockUntil = 0;
+  int autoLeft = AUTO_MOTOR_RUNS;
+  uint32_t nextAuto = AUTO_FIRST_MS;
   for (;;) {
+    // Messmodus: Motortest startet von selbst, ganz ohne Taste
+    if (autoLeft > 0 && millis() > nextAuto && !g_motorRequest) {
+      autoLeft--;
+      SerialMon.printf("Automatischer Motortest (danach noch %d)\n", autoLeft);
+      g_motorRequest = true;
+      nextAuto = millis() + AUTO_EVERY_MS;
+    }
     if (digitalRead(PIN_BOOT) == HIGH) armed = true;
     if (armed && millis() > lockUntil && buttonPressedClean()) {
       armed = false;
@@ -585,6 +594,9 @@ void setup() {
   // ab hier reagiert die BOOT-Taste – auch während des Netztests
   xTaskCreate(buttonMotorTask, "taste", 4096, nullptr, 2, nullptr);
   SerialMon.println(F("BOOT-Taste ist bereit (Motortest)."));
+  if (AUTO_MOTOR_RUNS > 0)
+    SerialMon.printf("MESSMODUS: Motor laeuft automatisch %lu s nach dem Start, dann jede Minute (%d x)\n",
+                     (unsigned long)(AUTO_FIRST_MS / 1000), AUTO_MOTOR_RUNS);
 
   runNetworkTest("Kirrautomat: Start und Netztest");
   printHelp();
