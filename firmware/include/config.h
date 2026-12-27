@@ -5,7 +5,7 @@
 // Board: LilyGO T-SIM7000G (ESP32-WROVER-B), Pins laut LilyGO-Wiki
 // ---------------------------------------------------------------------------
 
-#define FW_VERSION "0.1.3-inbetriebnahme"
+#define FW_VERSION "0.1.4-inbetriebnahme"
 
 // Modem SIM7000G
 #define UART_BAUD      115200

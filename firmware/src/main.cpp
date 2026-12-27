@@ -162,10 +162,42 @@ static bool waitForRegistration(uint32_t maxMs) {
   return modem.isNetworkConnected();
 }
 
+// Ein AT-Schritt mit Protokoll. Gibt true zurück, wenn OK kam (oder mustOk = false).
+static bool atStep(const char *cmd, uint32_t timeoutMs, bool mustOk = true) {
+  String res;
+  modem.sendAT(cmd);
+  int8_t r = modem.waitResponse(timeoutMs, res);
+  res.trim();
+  res.replace("\r\n", " | ");
+  res.replace("\n", " | ");
+  SerialMon.printf("AT%s -> %s\n", cmd, res.length() ? res.c_str() : (r == 1 ? "OK" : "(keine Antwort)"));
+  return !mustOk || r == 1;
+}
+
+// Datenverbindung OHNE vorheriges Abmelden vom Netz. Die Bibliothek sendet
+// sonst AT+CGATT=0 – bei LTE-M meldet das das Modem komplett vom Netz ab.
+static bool dataConnect() {
+  SerialMon.printf("Datenverbindung mit APN %s (ohne Abmelden vom Netz)...\n", APN);
+  atStep("+CIPSHUT", 65000, false);  // nur den TCP-Stack zurücksetzen
+  atStep("+CGATT?", 5000, false);
+  atStep("+CGACT?", 5000, false);
+  if (!atStep("+CIPMUX=1", 5000)) return false;
+  if (!atStep("+CIPQSEND=1", 5000)) return false;
+  if (!atStep("+CIPRXGET=1", 5000)) return false;
+  String cstt = String("+CSTT=\"") + APN + "\",\"\",\"\"";
+  if (!atStep(cstt.c_str(), 60000)) return false;
+  if (!atStep("+CIICR", 85000)) return false;
+  atStep("+CIFSR;E0", 10000, false);
+  atStep("+CIPSTATUS", 5000, false);
+  return modem.localIP() != IPAddress(0, 0, 0, 0);
+}
+
+static void dataDisconnect() { atStep("+CIPSHUT", 65000, false); }
+
 static void dataTest() {
-  SerialMon.printf("Datenverbindung mit APN %s...\n", APN);
-  if (!modem.gprsConnect(APN, "", "")) {
-    SerialMon.println(F("FEHLER: keine Datenverbindung."));
+  if (!dataConnect()) {
+    SerialMon.println(F("FEHLER: keine Datenverbindung (siehe letzten AT-Schritt oben)."));
+    dataDisconnect();
     return;
   }
   SerialMon.printf("OK: Datenverbindung, IP %s\n", modem.localIP().toString().c_str());
@@ -189,7 +221,7 @@ static void dataTest() {
     SerialMon.printf("FEHLER: Abruf fehlgeschlagen (Code %d)\n", err);
   }
   http.stop();
-  modem.gprsDisconnect();
+  dataDisconnect();
 }
 
 static void networkTest() {
@@ -288,18 +320,32 @@ void setup() {
   printHelp();
 }
 
+// BOOT-Taste: nur ein sauberer Druck zählt (50 ms durchgehend gedrückt),
+// die Taste muss vorher losgelassen gewesen sein, und nach jedem Test
+// sind 2 s Pause. So lösen Störungen vom Motor keinen neuen Test aus.
+static bool buttonPressedClean() {
+  for (int i = 0; i < 10; i++) {
+    if (digitalRead(PIN_BOOT) != LOW) return false;
+    delay(5);
+  }
+  return true;
+}
+
 void loop() {
   static uint32_t lastStatus = 0;
-  static uint32_t lastButton = 0;
+  static uint32_t lockUntil = 0;
+  static bool armed = false;
 
-  if (digitalRead(PIN_BOOT) == LOW && millis() - lastButton > 1000) {
+  if (digitalRead(PIN_BOOT) == HIGH) armed = true;
+  if (armed && millis() > lockUntil && buttonPressedClean()) {
+    armed = false;
     uint32_t pressed = millis();
     while (digitalRead(PIN_BOOT) == LOW && millis() - pressed < LONG_PRESS_MS) delay(10);
     bool longPress = millis() - pressed >= LONG_PRESS_MS;
     while (digitalRead(PIN_BOOT) == LOW) delay(10);  // warten, bis losgelassen
-    lastButton = millis();
     if (longPress) networkTest();
     else motorTest();
+    lockUntil = millis() + 2000;
   }
 
   while (SerialMon.available()) {
