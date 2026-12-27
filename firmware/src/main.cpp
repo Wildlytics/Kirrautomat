@@ -27,7 +27,6 @@ static float readMilliVolts(int pin, int samples = 16) {
   return (float)sum / samples;
 }
 
-static float batteryVolts() { return readMilliVolts(PIN_BAT_ADC) * BAT_DIVIDER / 1000.0f; }
 static float solarVolts() { return readMilliVolts(PIN_SOLAR_ADC) * BAT_DIVIDER / 1000.0f; }
 static float motorBatteryVolts() { return readMilliVolts(PIN_MOTOR_ADC) * MOTOR_DIVIDER / 1000.0f; }
 
@@ -94,13 +93,18 @@ static void motorTest() {
 // ---------------------------------------------------------------------------
 // Modem
 // ---------------------------------------------------------------------------
-static void printAt(const char *cmd) {
+static String atQuery(const char *cmd, uint32_t timeoutMs = 3000) {
   String res;
   modem.sendAT(cmd);
-  modem.waitResponse(3000L, res);
+  modem.waitResponse(timeoutMs, res);
   res.trim();
   res.replace("\r\n", " | ");
   res.replace("\n", " | ");
+  return res;
+}
+
+static void printAt(const char *cmd, uint32_t timeoutMs = 3000) {
+  String res = atQuery(cmd, timeoutMs);
   SerialMon.printf("AT%s -> %s\n", cmd, res.c_str());
 }
 
@@ -118,56 +122,50 @@ static bool modemPowerOn() {
   return false;
 }
 
-static void networkTest() {
-  SerialMon.println(F("\n=== Netztest ==="));
-  if (!modemPowerOn()) {
-    SerialMon.println(F("FEHLER: Modem antwortet nicht. 18650 eingelegt und Schalter an?"));
-    return;
-  }
-  SerialMon.println(F("OK: Modem antwortet."));
-  modem.init();
-  SerialMon.printf("Modem: %s\n", modem.getModemInfo().c_str());
-  SerialMon.printf("IMEI: %s\n", modem.getIMEI().c_str());
-  int sim = (int)modem.getSimStatus();
-  SerialMon.printf("SIM-Status: %d (1 = bereit)\n", sim);
-  if (sim != 1) {
-    SerialMon.println(F("FEHLER: SIM nicht bereit. Steckt die SIM richtig herum?"));
-    return;
-  }
-  SerialMon.printf("ICCID: %s\n", modem.getSimCCID().c_str());
-
-  // Nur LTE, bevorzugt LTE-M und NB-IoT; Bänder für Deutschland
-  modem.setNetworkMode(38);
-  modem.setPreferredMode(3);
-  printAt("+CBANDCFG=\"CAT-M\",3,8,20");
-  printAt("+CBANDCFG=\"NB-IOT\",8,20");
+// Funk aus, Einstellungen setzen, Funk an. Der APN muss VOR der Anmeldung
+// stehen: Bei LTE wird die Datenverbindung schon bei der Anmeldung aufgebaut.
+// cnmp: 38 = nur LTE, 13 = nur 2G, 2 = automatisch; cmnb: 1 = LTE-M, 2 = NB-IoT, 3 = beides
+static void configureRadio(uint8_t cnmp, uint8_t cmnb) {
+  printAt("+CFUN=0", 10000);
+  delay(2000);
+  String apnCmd = String("+CGDCONT=1,\"IP\",\"") + APN + "\"";
+  printAt(apnCmd.c_str());
+  modem.setNetworkMode(cnmp);
+  modem.setPreferredMode(cmnb);
+  printAt(LTEM_BANDS);
+  printAt(NBIOT_BANDS);
+  printAt("+COPS=0");
+  printAt("+CFUN=1", 10000);
+  delay(3000);
   printAt("+CNMP?");
   printAt("+CMNB?");
+  printAt("+CGDCONT?");
+}
 
-  SerialMon.println(F("Warte auf LTE-M/NB-IoT (max. 3 min)..."));
+// Wartet auf die Anmeldung und meldet alle 30 s den Zwischenstand.
+static bool waitForRegistration(uint32_t maxMs) {
   uint32_t t0 = millis();
-  bool ok = modem.waitForNetwork(LTE_WAIT_MS);
-  if (!ok) {
-    SerialMon.println(F("Kein LTE-M/NB-IoT. Versuche automatisch mit 2G-Rückfall (max. 2 min)..."));
-    printAt("+CEREG?");
-    modem.setNetworkMode(2);  // automatisch: LTE oder GSM
-    ok = modem.waitForNetwork(AUTO_WAIT_MS);
+  uint32_t lastPrint = 0;
+  bool first = true;
+  while (millis() - t0 < maxMs) {
+    if (modem.isNetworkConnected()) return true;
+    if (first || millis() - lastPrint >= 30000UL) {
+      first = false;
+      lastPrint = millis();
+      String cereg = atQuery("+CEREG?");
+      String cpsi = atQuery("+CPSI?");
+      SerialMon.printf("[%3lu s] Signal %d | %s | %s\n", (unsigned long)((millis() - t0) / 1000),
+                       modem.getSignalQuality(), cereg.c_str(), cpsi.c_str());
+    }
+    delay(2000);
   }
-  SerialMon.printf("%s Netz nach %lu s\n", ok ? "OK:" : "FEHLER: kein", (unsigned long)((millis() - t0) / 1000));
-  SerialMon.printf("Signal (CSQ 0-31, 99 = unbekannt): %d\n", modem.getSignalQuality());
-  SerialMon.printf("Betreiber: %s\n", modem.getOperator().c_str());
-  printAt("+COPS?");
-  printAt("+CREG?");
-  printAt("+CEREG?");
-  printAt("+CPSI?");
-  if (!ok) {
-    SerialMon.println(F("Tipp: SIM im Things-Mobile-Portal aktiv und Guthaben vorhanden? Antenne am LTE-Anschluss?"));
-    return;
-  }
+  return modem.isNetworkConnected();
+}
 
+static void dataTest() {
   SerialMon.printf("Datenverbindung mit APN %s...\n", APN);
   if (!modem.gprsConnect(APN, "", "")) {
-    SerialMon.println(F("FEHLER: keine Datenverbindung. APN im 1NCE-Portal prüfen."));
+    SerialMon.println(F("FEHLER: keine Datenverbindung."));
     return;
   }
   SerialMon.printf("OK: Datenverbindung, IP %s\n", modem.localIP().toString().c_str());
@@ -176,8 +174,6 @@ static void networkTest() {
   float tz = 0;
   if (modem.getNetworkTime(&y, &mo, &d, &h, &mi, &s, &tz)) {
     SerialMon.printf("Netzzeit: %02d.%02d.%04d %02d:%02d:%02d (Zeitzone %+.2f h)\n", d, mo, y, h, mi, s, tz);
-  } else {
-    SerialMon.println(F("Hinweis: Netzzeit nicht verfügbar."));
   }
 
   HttpClient http(gsmClient, TEST_HOST, 80);
@@ -194,56 +190,77 @@ static void networkTest() {
   }
   http.stop();
   modem.gprsDisconnect();
-  SerialMon.println(F("Netztest fertig."));
 }
 
-// Sucht bis zu 10 min nur nach LTE-M und listet danach die sichtbaren Netze.
-static void lteDiagnose() {
-  SerialMon.println(F("\n=== LTE-M-Diagnose (bis 10 min, danach Netzliste bis 3 min) ==="));
+static void networkTest() {
+  SerialMon.println(F("\n=== Netztest ==="));
   if (!modemPowerOn()) {
-    SerialMon.println(F("FEHLER: Modem antwortet nicht."));
+    SerialMon.println(F("FEHLER: Modem antwortet nicht. 18650 eingelegt und Schalter an?"));
     return;
   }
-  modem.gprsDisconnect();
-  modem.setNetworkMode(38);   // nur LTE
-  modem.setPreferredMode(1);  // nur LTE-M (CAT-M)
-  printAt("+CBANDCFG?");
-  printAt("+CFUN=0");
-  delay(2000);
-  printAt("+CFUN=1");
+  SerialMon.println(F("OK: Modem antwortet."));
+  modem.init();
+  SerialMon.printf("Modem: %s\n", modem.getModemInfo().c_str());
+  printAt("+CGMR");
+  int sim = (int)modem.getSimStatus();
+  SerialMon.printf("SIM-Status: %d (1 = bereit)\n", sim);
+  if (sim != 1) {
+    SerialMon.println(F("FEHLER: SIM nicht bereit. Steckt die SIM richtig herum?"));
+    return;
+  }
+  SerialMon.printf("ICCID: %s\n", modem.getSimCCID().c_str());
+
+  // 1. Versuch: nur LTE-M, APN vorab gesetzt, nur die deutschen LTE-M-Bänder
+  SerialMon.printf("\n--- Versuch 1: nur LTE-M (max. %lu min) ---\n", (unsigned long)(LTE_WAIT_MS / 60000UL));
+  configureRadio(38, 1);
   uint32_t t0 = millis();
-  bool ok = false;
-  while (millis() - t0 < DIAG_WAIT_MS) {
-    SerialMon.printf("[%3lu s] CSQ %d | ", (unsigned long)((millis() - t0) / 1000), modem.getSignalQuality());
-    printAt("+CPSI?");
-    if (modem.isNetworkConnected()) {
-      ok = true;
-      break;
-    }
-    delay(15000);
+  bool ok = waitForRegistration(LTE_WAIT_MS);
+  const char *rat = "LTE-M";
+
+  if (!ok) {
+    // Welche Netze sieht das Modem überhaupt?
+    SerialMon.println(F("\nKein LTE-M. Liste sichtbare Netze (dauert bis 3 min)..."));
+    SerialMon.printf("AT+COPS=? -> %s\n", atQuery("+COPS=?", 180000UL).c_str());
+    SerialMon.println(F("(Letzte Zahl je Netz: 0 = 2G, 7 = LTE-M, 9 = NB-IoT; erste Zahl 3 = gesperrt)"));
+
+    // 2. Versuch: NB-IoT (bei Things Mobile in Deutschland nur O2)
+    SerialMon.printf("\n--- Versuch 2: nur NB-IoT (max. %lu min) ---\n", (unsigned long)(NBIOT_WAIT_MS / 60000UL));
+    configureRadio(38, 2);
+    ok = waitForRegistration(NBIOT_WAIT_MS);
+    rat = "NB-IoT";
   }
+
+  if (!ok) {
+    // 3. Versuch: 2G, damit die Entwicklung weitergehen kann
+    SerialMon.printf("\n--- Versuch 3: 2G-Rückfall (max. %lu min) ---\n", (unsigned long)(AUTO_WAIT_MS / 60000UL));
+    configureRadio(13, 1);
+    ok = waitForRegistration(AUTO_WAIT_MS);
+    rat = "2G";
+  }
+
+  SerialMon.println();
   if (ok) {
-    SerialMon.printf("OK: LTE-M nach %lu s\n", (unsigned long)((millis() - t0) / 1000));
-    SerialMon.printf("Betreiber: %s\n", modem.getOperator().c_str());
-    printAt("+CEREG?");
-    printAt("+CPSI?");
+    SerialMon.printf("OK: angemeldet über %s nach %lu s\n", rat, (unsigned long)((millis() - t0) / 1000));
   } else {
-    SerialMon.println(F("Kein LTE-M. Liste sichtbare Netze (dauert bis 3 min)..."));
-    String res;
-    modem.sendAT("+COPS=?");
-    modem.waitResponse(180000L, res);
-    res.trim();
-    SerialMon.printf("AT+COPS=? -> %s\n", res.c_str());
-    SerialMon.println(F("(Letzte Zahl je Netz: 0 = 2G, 7 = LTE-M, 9 = NB-IoT)"));
+    SerialMon.println(F("FEHLER: kein Netz."));
   }
-  modem.setNetworkMode(2);  // wieder automatisch mit 2G-Rückfall
-  SerialMon.println(F("LTE-M-Diagnose fertig."));
+  SerialMon.printf("Betreiber: %s | Signal %d\n", modem.getOperator().c_str(), modem.getSignalQuality());
+  printAt("+COPS?");
+  printAt("+CEREG?");
+  printAt("+CREG?");
+  printAt("+CPSI?");
+  if (!ok) {
+    SerialMon.println(F("Tipp: SIM aktiv und Guthaben? Antenne am LTE-Anschluss? Board ans Fenster?"));
+    return;
+  }
+  dataTest();
+  SerialMon.println(F("Netztest fertig."));
 }
 
 // ---------------------------------------------------------------------------
 static void printHelp() {
-  SerialMon.println(F("\nBedienung: BOOT-Taste kurz = Motortest | BOOT-Taste 3 s halten = LTE-M-Diagnose"));
-  SerialMon.println(F("Oder tippen: 'm' Motortest | 'l' LTE-M-Diagnose | 'n' Netztest | 's' Status"));
+  SerialMon.println(F("\nBedienung: BOOT-Taste kurz = Motortest | BOOT-Taste 3 s halten = Netztest neu"));
+  SerialMon.println(F("Oder tippen: 'm' Motortest | 'n' Netztest | 's' Status"));
   SerialMon.println(F("Alle 10 s erscheint eine Statuszeile.\n"));
 }
 
@@ -266,7 +283,6 @@ void setup() {
   SerialMon.printf("Kirrautomat Inbetriebnahme %s\n", FW_VERSION);
   SerialMon.println(F("Board: LilyGO T-SIM7000G"));
   SerialMon.println(F("========================================"));
-  SerialMon.println(F("Hinweis: Am USB zeigt der 18650-Wert evtl. die Ladespannung."));
   printStatus();
   networkTest();
   printHelp();
@@ -282,15 +298,14 @@ void loop() {
     bool longPress = millis() - pressed >= LONG_PRESS_MS;
     while (digitalRead(PIN_BOOT) == LOW) delay(10);  // warten, bis losgelassen
     lastButton = millis();
-    if (longPress) lteDiagnose();
+    if (longPress) networkTest();
     else motorTest();
   }
 
   while (SerialMon.available()) {
     char c = (char)SerialMon.read();
     if (c == 'm' || c == 'M') motorTest();
-    else if (c == 'l' || c == 'L') lteDiagnose();
-    else if (c == 'n' || c == 'N') networkTest();
+    else if (c == 'n' || c == 'N' || c == 'l' || c == 'L') networkTest();
     else if (c == 's' || c == 'S') printStatus();
     else if (c == 'h' || c == 'H' || c == '?') printHelp();
   }

@@ -5,7 +5,7 @@
 // Board: LilyGO T-SIM7000G (ESP32-WROVER-B), Pins laut LilyGO-Wiki
 // ---------------------------------------------------------------------------
 
-#define FW_VERSION "0.1.2-inbetriebnahme"
+#define FW_VERSION "0.1.3-inbetriebnahme"
 
 // Modem SIM7000G
 #define UART_BAUD      115200
@@ -37,10 +37,14 @@
 
 // Mobilfunk (Things Mobile: APN "TM", ohne Benutzer/Passwort, Roaming)
 #define APN            "TM"
-#define LTE_WAIT_MS    180000UL  // so lange nur LTE-M/NB-IoT versuchen
-#define AUTO_WAIT_MS   120000UL  // danach mit 2G-Rückfall versuchen
-#define DIAG_WAIT_MS   600000UL  // LTE-M-Diagnose: bis zu 10 min suchen
-#define LONG_PRESS_MS  3000      // BOOT-Taste so lange halten = LTE-M-Diagnose
+#define LTE_WAIT_MS    600000UL  // Versuch 1: nur LTE-M, bis 10 min (erste Anmeldung im Roaming dauert)
+#define NBIOT_WAIT_MS  300000UL  // Versuch 2: nur NB-IoT, bis 5 min
+#define AUTO_WAIT_MS   120000UL  // Versuch 3: 2G-Rückfall, bis 2 min
+#define LONG_PRESS_MS  3000      // BOOT-Taste so lange halten = Netztest neu
+
+// LTE-M in Deutschland: Telekom B20 + B3, Vodafone und O2 B20; NB-IoT: Telekom B8, O2 B20
+#define LTEM_BANDS     "+CBANDCFG=\"CAT-M\",3,20"
+#define NBIOT_BANDS    "+CBANDCFG=\"NB-IOT\",8,20"
 
 // Test-Adresse für den Datenabruf (unverschlüsselt, nur zur Inbetriebnahme)
 #define TEST_HOST      "example.com"

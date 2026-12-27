@@ -33,7 +33,7 @@ Geheimnisse (Schlüssel, Passwörter) kommen nie in dieses Repo. Es ist öffentl
 
 ## Inbetriebnahme-Firmware
 
-- Netztest beim Start: Modem, SIM, Netz (LTE-M/NB-IoT, Bänder 3/8/20, sonst 2G-Rückfall), Signal, Datenverbindung, Testabruf.
+- Netztest beim Start: APN vor der Anmeldung gesetzt; Versuch 1 nur LTE-M (bis 10 min, Bänder 3/20), bei Fehlschlag Netzliste, Versuch 2 NB-IoT (bis 5 min), Versuch 3 2G. Danach Datenverbindung und Testabruf.
 - Statuszeile alle 10 s: 18650, Solar, Motor-Akku und die möglichen Messpins 32/33/34/39.
 - BOOT-Taste kurz oder `m`: Motortest mit 40/70/100 % (ca. 6 s).
-- BOOT-Taste 3 s halten oder `l`: LTE-M-Diagnose (bis 10 min Suche nur LTE-M, danach Liste der sichtbaren Netze).
+- BOOT-Taste 3 s halten oder `n`: Netztest neu starten.
