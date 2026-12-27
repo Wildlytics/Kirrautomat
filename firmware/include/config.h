@@ -5,7 +5,7 @@
 // Board: LilyGO T-SIM7000G (ESP32-WROVER-B), Pins laut LilyGO-Wiki
 // ---------------------------------------------------------------------------
 
-#define FW_VERSION "0.1.0-inbetriebnahme"
+#define FW_VERSION "0.1.1-inbetriebnahme"
 
 // Modem SIM7000G
 #define UART_BAUD      115200
@@ -34,8 +34,10 @@
 #define KICK_MS        300  // Anlauf mit 100 %
 #define STEP_MS        2000 // Dauer je Stufe im Motortest
 
-// Mobilfunk (1NCE)
-#define APN            "sensor.net"
+// Mobilfunk (Things Mobile: APN "TM", ohne Benutzer/Passwort, Roaming)
+#define APN            "TM"
+#define LTE_WAIT_MS    180000UL  // so lange nur LTE-M/NB-IoT versuchen
+#define AUTO_WAIT_MS   120000UL  // danach mit 2G-Rückfall versuchen
 
 // Test-Adresse für den Datenabruf (unverschlüsselt, nur zur Inbetriebnahme)
 #define TEST_HOST      "example.com"

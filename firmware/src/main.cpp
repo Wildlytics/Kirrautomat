@@ -127,14 +127,26 @@ static void networkTest() {
   printAt("+CNMP?");
   printAt("+CMNB?");
 
-  SerialMon.println(F("Warte auf Netz (max. 3 min)..."));
+  SerialMon.println(F("Warte auf LTE-M/NB-IoT (max. 3 min)..."));
   uint32_t t0 = millis();
-  bool ok = modem.waitForNetwork(180000L);
+  bool ok = modem.waitForNetwork(LTE_WAIT_MS);
+  if (!ok) {
+    SerialMon.println(F("Kein LTE-M/NB-IoT. Versuche automatisch mit 2G-Rückfall (max. 2 min)..."));
+    printAt("+CEREG?");
+    modem.setNetworkMode(2);  // automatisch: LTE oder GSM
+    ok = modem.waitForNetwork(AUTO_WAIT_MS);
+  }
   SerialMon.printf("%s Netz nach %lu s\n", ok ? "OK:" : "FEHLER: kein", (unsigned long)((millis() - t0) / 1000));
   SerialMon.printf("Signal (CSQ 0-31, 99 = unbekannt): %d\n", modem.getSignalQuality());
   SerialMon.printf("Betreiber: %s\n", modem.getOperator().c_str());
+  printAt("+COPS?");
+  printAt("+CREG?");
+  printAt("+CEREG?");
   printAt("+CPSI?");
-  if (!ok) return;
+  if (!ok) {
+    SerialMon.println(F("Tipp: SIM im Things-Mobile-Portal aktiv und Guthaben vorhanden? Antenne am LTE-Anschluss?"));
+    return;
+  }
 
   SerialMon.printf("Datenverbindung mit APN %s...\n", APN);
   if (!modem.gprsConnect(APN, "", "")) {

@@ -1,6 +1,6 @@
 # Kirrautomat
 
-Fernsteuerbarer Streuer für die Kirrung: LilyGO T-SIM7000G mit LTE-M/NB-IoT (1NCE),
+Fernsteuerbarer Streuer für die Kirrung: LilyGO T-SIM7000G mit LTE-M/NB-IoT (Things Mobile),
 Motor über XY-MOS-Modul, später angebunden an Firebase und die Boarlytics-App.
 
 ## Aufbau
@@ -22,7 +22,7 @@ Geheimnisse (Schlüssel, Passwörter) kommen nie in dieses Repo. Es ist öffentl
 | 18650-Akku | intern GPIO 35 |
 | Modem SIM7000G | TX 27, RX 26, PWRKEY 4 |
 | Motor und Motor-Akku | 6 V |
-| APN | `sensor.net` |
+| APN | `TM` (Things Mobile, Roaming) |
 
 ## Firmware aufspielen
 
@@ -33,6 +33,6 @@ Geheimnisse (Schlüssel, Passwörter) kommen nie in dieses Repo. Es ist öffentl
 
 ## Inbetriebnahme-Firmware
 
-- Netztest beim Start: Modem, SIM, Netz (LTE-M/NB-IoT, Bänder 3/8/20), Signal, Datenverbindung, Testabruf.
+- Netztest beim Start: Modem, SIM, Netz (LTE-M/NB-IoT, Bänder 3/8/20, sonst 2G-Rückfall), Signal, Datenverbindung, Testabruf.
 - Statuszeile alle 10 s: 18650, Solar, Motor-Akku und die möglichen Messpins 32/33/34/39.
 - BOOT-Taste oder `m`: Motortest mit 40/70/100 % (ca. 6 s).
