@@ -89,6 +89,7 @@ static String g_topic;                    // ntfy-Thema, aus der Chip-Nummer geb
 static volatile uint8_t g_ledMode = 1;    // 1 schnell = Netz arbeitet, 2 langsam = bereit, 3 flackern = Motor
 static volatile bool g_netBusy = false;
 static volatile bool g_motorRequest = false;
+static volatile bool g_holdRequest = false;
 static volatile bool g_networkRequest = false;
 static volatile bool g_motorLogPending = false;
 
@@ -500,6 +501,26 @@ static void printHelp() {
 // Taste und Motor laufen in einem eigenen Task: Der Motortest geht damit
 // auch, während das Modem noch das Netz sucht.
 // ---------------------------------------------------------------------------
+// Messphase: Ausgang fest auf HIGH (ohne PWM), damit in Ruhe gemessen werden kann
+static void holdOutputForMeasuring() {
+  SerialMon.printf("\n=== AUSGANG GPIO%d AN fuer %lu s (fest, ohne PWM) - JETZT MESSEN ===\n", PIN_MOTOR,
+                   (unsigned long)(HOLD_MS / 1000));
+  SerialMon.printf("Soll: GPIO%d-GND ca. 3,3 V | TRIG-GND am XY-MOS ca. 3,3 V | OUT+/OUT- = Batteriespannung\n", PIN_MOTOR);
+  ledcDetachPin(PIN_MOTOR);
+  pinMode(PIN_MOTOR, OUTPUT);
+  digitalWrite(PIN_MOTOR, HIGH);
+  uint32_t t0 = millis();
+  while (millis() - t0 < HOLD_MS) {
+    vTaskDelay(pdMS_TO_TICKS(10000));
+    uint32_t left = (millis() - t0 < HOLD_MS) ? (HOLD_MS - (millis() - t0)) / 1000 : 0;
+    if (left > 0) SerialMon.printf("Ausgang AN - noch %lu s\n", (unsigned long)left);
+  }
+  digitalWrite(PIN_MOTOR, LOW);
+  ledcAttachPin(PIN_MOTOR, PWM_CHANNEL);
+  motorStop();
+  SerialMon.printf("Ausgang AUS. Naechste Messphase in %lu s.\n", (unsigned long)(AUTO_EVERY_MS / 1000));
+}
+
 static bool buttonPressedClean() {
   for (int i = 0; i < 10; i++) {
     if (digitalRead(PIN_BOOT) != LOW) return false;
@@ -515,11 +536,11 @@ static void buttonMotorTask(void *) {
   uint32_t nextAuto = AUTO_FIRST_MS;
   for (;;) {
     // Messmodus: Motortest startet von selbst, ganz ohne Taste
-    if (autoLeft > 0 && millis() > nextAuto && !g_motorRequest) {
+    if (autoLeft > 0 && millis() > nextAuto && !g_motorRequest && !g_holdRequest) {
       autoLeft--;
-      SerialMon.printf("Automatischer Motortest (danach noch %d)\n", autoLeft);
-      g_motorRequest = true;
-      nextAuto = millis() + AUTO_EVERY_MS;
+      SerialMon.printf("Automatische Messphase (danach noch %d)\n", autoLeft);
+      g_holdRequest = true;
+      nextAuto = millis() + HOLD_MS + AUTO_EVERY_MS;
     }
     if (digitalRead(PIN_BOOT) == HIGH) armed = true;
     if (armed && millis() > lockUntil && buttonPressedClean()) {
@@ -536,6 +557,13 @@ static void buttonMotorTask(void *) {
         g_motorRequest = true;
       }
       lockUntil = millis() + 2000;
+    }
+    if (g_holdRequest) {
+      g_holdRequest = false;
+      g_ledMode = 3;
+      holdOutputForMeasuring();
+      g_ledMode = g_netBusy ? 1 : 2;
+      g_motorLogPending = true;
     }
     if (g_motorRequest) {
       g_motorRequest = false;
@@ -595,8 +623,9 @@ void setup() {
   xTaskCreate(buttonMotorTask, "taste", 4096, nullptr, 2, nullptr);
   SerialMon.println(F("BOOT-Taste ist bereit (Motortest)."));
   if (AUTO_MOTOR_RUNS > 0)
-    SerialMon.printf("MESSMODUS: Motor laeuft automatisch %lu s nach dem Start, dann jede Minute (%d x)\n",
-                     (unsigned long)(AUTO_FIRST_MS / 1000), AUTO_MOTOR_RUNS);
+    SerialMon.printf("MESSMODUS: %lu s nach dem Start geht GPIO%d fuer %lu s fest AN, dann %lu s Pause (%d x)\n",
+                     (unsigned long)(AUTO_FIRST_MS / 1000), PIN_MOTOR, (unsigned long)(HOLD_MS / 1000),
+                     (unsigned long)(AUTO_EVERY_MS / 1000), AUTO_MOTOR_RUNS);
 
   runNetworkTest("Kirrautomat: Start und Netztest");
   printHelp();
