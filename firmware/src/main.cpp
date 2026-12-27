@@ -126,19 +126,17 @@ static float solarVolts() { return readMilliVolts(PIN_SOLAR_ADC) * BAT_DIVIDER /
 static float motorBatteryVolts() { return readMilliVolts(PIN_MOTOR_ADC) * MOTOR_DIVIDER / 1000.0f; }
 
 static void printStatus() {
+  char buf[256];
   float rawBat = readMilliVolts(PIN_BAT_ADC);
-  SerialMon.printf("Status | 18650: %.2f V (roh %.0f mV an GPIO%d) | Solar: %.2f V", rawBat * BAT_DIVIDER / 1000.0f,
-                   rawBat, PIN_BAT_ADC, solarVolts());
+  int n = snprintf(buf, sizeof(buf), "Status | 18650: %.2f V (roh %.0f mV an GPIO%d) | Solar: %.2f V",
+                   rawBat * BAT_DIVIDER / 1000.0f, rawBat, PIN_BAT_ADC, solarVolts());
 #if MOTOR_SENSOR_INSTALLED
-  SerialMon.printf(" | Motor-Akku (GPIO%d): %.2f V | Suche:", PIN_MOTOR_ADC, motorBatteryVolts());
-  for (int i = 0; i < ADC_CANDIDATE_COUNT; i++) {
-    int pin = ADC_CANDIDATES[i];
-    SerialMon.printf(" G%d=%.2fV", pin, readMilliVolts(pin) * MOTOR_DIVIDER / 1000.0f);
-  }
+  n += snprintf(buf + n, sizeof(buf) - n, " | Motor-Akku (GPIO%d): %.2f V", PIN_MOTOR_ADC, motorBatteryVolts());
 #else
-  SerialMon.print(" | Motor-Akku: Sensor nicht angeschlossen");
+  n += snprintf(buf + n, sizeof(buf) - n, " | Motor-Akku: Sensor nicht angeschlossen");
 #endif
-  SerialMon.println();
+  if (rawBat < 300) snprintf(buf + n, sizeof(buf) - n, " | HINWEIS: 18650 liegt nicht am Board an (Schalter/Kontakt?)");
+  SerialMon.printf("%s\n", buf);
 }
 
 // ---------------------------------------------------------------------------
@@ -153,36 +151,22 @@ static void motorSetPercent(uint8_t pct) {
 static void motorStop() { motorSetPercent(0); }
 
 static void motorTest() {
-  SerialMon.println(F("\n=== Motortest (ca. 6 s) ==="));
-#if MOTOR_SENSOR_INSTALLED
-  SerialMon.printf("Motor-Akku vorher: %.2f V\n", motorBatteryVolts());
-#endif
-  const uint8_t levels[] = {40, 70, 100};
+  SerialMon.printf("\n=== Motortest (ca. 16 s) an GPIO%d, PWM %d Hz ===\n", PIN_MOTOR, PWM_FREQ_HZ);
+  const uint8_t levels[] = {40, 70};
   motorSetPercent(100);
   delay(KICK_MS);  // Anlauf mit voller Spannung
   for (uint8_t lv : levels) {
     motorSetPercent(lv);
-#if MOTOR_SENSOR_INSTALLED
-    float vmin = 99.0f;
-    uint32_t t0 = millis();
-    while (millis() - t0 < STEP_MS) {
-      float v = motorBatteryVolts();
-      if (v < vmin) vmin = v;
-      delay(50);
-    }
-    SerialMon.printf("Weite %3u %%: Motor-Akku unter Last min. %.2f V\n", lv, vmin);
-#else
-    SerialMon.printf("Weite %3u %% (%u s)\n", lv, (unsigned)(STEP_MS / 1000));
+    SerialMon.printf("Weite %u %% (%u s)\n", lv, (unsigned)(STEP_MS / 1000));
     delay(STEP_MS);
-#endif
   }
+  motorSetPercent(100);
+  SerialMon.printf("Weite 100 %% fuer %u s - JETZT MESSEN: GPIO%d-GND ca. 3,3 V | TRIG-GND am XY-MOS ca. 3,3 V | OUT+/OUT- ca. 6 V\n",
+                   (unsigned)(FULL_MS / 1000), PIN_MOTOR);
+  delay(FULL_MS);
   motorStop();
   delay(300);
-#if MOTOR_SENSOR_INSTALLED
-  SerialMon.printf("Motor aus. Motor-Akku nachher: %.2f V\n", motorBatteryVolts());
-#else
-  SerialMon.println(F("Motor aus."));
-#endif
+  SerialMon.printf("Motor aus.\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -401,8 +385,22 @@ static int postNtfy(const String &title, const String &body) {
   http.sendHeader("Content-Type", "text/plain; charset=utf-8");
   http.sendHeader("Content-Length", (int)body.length());
   http.beginBody();
-  http.print(body);
+  size_t sent = 0;
+  const uint8_t *p = (const uint8_t *)body.c_str();
+  while (sent < body.length()) {
+    size_t n = body.length() - sent;
+    if (n > SEND_PIECE) n = SEND_PIECE;
+    size_t w = http.write(p + sent, n);
+    if (w == 0) break;
+    sent += w;
+  }
   http.endRequest();
+  if (sent < body.length()) {
+    SerialMon.printf("Senden abgebrochen nach %u von %u Bytes\n", (unsigned)sent, (unsigned)body.length());
+    http.stop();
+    return -10;
+  }
+  http.setHttpResponseTimeout(20000);
   int status = http.responseStatusCode();
   http.stop();
   return status;
@@ -436,7 +434,7 @@ static bool sendRemoteLog(const char *title) {
       String t = title;
       if (parts > 1) t += " (" + String(part) + "/" + String(parts) + ")";
       int st = postNtfy(t, all.substring(pos, end));
-      SerialMon.printf("Handy-Protokoll Teil %d gesendet: Status %d\n", part, st);
+      SerialMon.printf("Handy-Protokoll Teil %d/%d: Status %d%s\n", part, parts, st, st == 200 ? " = OK" : " = FEHLER");
       if (st != 200) {
         ok = false;
         break;
@@ -623,7 +621,7 @@ void loop() {
     g_ledMode = 2;
   }
 
-  if (millis() - lastStatus > 10000UL) {
+  if (millis() - lastStatus > 10000UL && g_ledMode != 3) {
     lastStatus = millis();
     Log.quietTask = xTaskGetCurrentTaskHandle();  // Statuszeile alle 10 s nur am USB
     printStatus();
