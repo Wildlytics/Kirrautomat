@@ -621,7 +621,10 @@ static int cloudCheckin() {
     SerialMon.println(F("FEHLER: Schlüssel passt nicht. Auf der Testseite 'Automat entfernen' und neu koppeln."));
     return -1;
   }
-  if (status != 200) return -1;
+  if (status != 200) {
+    if (resp.length()) SerialMon.printf("Antwort: %s\n", resp.substring(0, 240).c_str());
+    return -1;
+  }
   g_doneCount = 0;  // Server hat das Erledigte übernommen
 
   JsonDocument res;

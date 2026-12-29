@@ -72,7 +72,7 @@ exports.checkin = onRequest({ cors: false }, async (req, res) => {
     }
   } catch (e) {
     logger.error("checkin: Registrierung", e);
-    return res.status(500).json({ err: "server" });
+    return res.status(500).json({ err: "server", step: "registrierung", detail: String(e.message || e).slice(0, 160) });
   }
 
   // 2) Status übernehmen
@@ -134,7 +134,7 @@ exports.checkin = onRequest({ cors: false }, async (req, res) => {
     cfg = { ...DEFAULT_CONFIG, ...(fresh.data().config || {}) };
   } catch (e) {
     logger.error("checkin: speichern", e);
-    return res.status(500).json({ err: "server" });
+    return res.status(500).json({ err: "server", step: "speichern", detail: String(e.message || e).slice(0, 160) });
   }
 
   res.json({ t: Math.floor(Date.now() / 1000), pair: owner ? null : pairCode, lvl: cfg.level, ci: cfg.checkinMin, cmds });
