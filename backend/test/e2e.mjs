@@ -132,6 +132,26 @@ await assertSucceeds(getDocs(collection(mine, "devices", ID, "events")));
 await assertFails(getDocs(collection(theirs, "devices", ID, "events")));
 ok("Erledigt gemeldet: Befehl + Zeitplan-Streuung als Ereignisse, mit Zeitpunkt des Automaten");
 
+// 7b. Einzelne Felder ändern: andere Einstellungen bleiben (Fehler vom 29.12.2026: Tiefschlaf ging verloren)
+await assertSucceeds(updateDoc(doc(mine, "devices", ID), { "config.awake": false }));
+await assertSucceeds(updateDoc(doc(mine, "devices", ID), { "config.checkinMin": 240 }));
+r = await checkin(K2, { aw: 0, ci: 240, np: 2 });
+assert.equal(r.body.aw, 0); assert.equal(r.body.ci, 240); assert.equal(r.body.pl.length, 2);
+await assertFails(updateDoc(doc(mine, "devices", ID), { "config.checkinMin": 0 }));
+const st7 = (await adb.doc(`devices/${ID}`).get()).data().status;
+assert.equal(st7.awake, false); assert.equal(st7.checkinMin, 240); assert.equal(st7.planCount, 2);
+ok("Einstellungen einzeln gespeichert; aktiver Stand des Automaten gemeldet");
+
+// 7c. Dieselbe Rückmeldung zweimal -> ein Ereignis, geplante und tatsächliche Zeit
+const rep7 = { c: "plan", p: true, ok: true, s: 5, l: 3, t: 1767100003, pt: 1767100000 };
+await checkin(K2, { done: [rep7] });
+await checkin(K2, { done: [rep7] });
+const evs7 = await adb.collection(`devices/${ID}/events`).get();
+assert.equal(evs7.size, 3);
+const ev7 = (await adb.doc(`devices/${ID}/events/plan-1767100000`).get()).data();
+assert.equal(ev7.at.toMillis(), 1767100003000); assert.equal(ev7.plannedAt.toMillis(), 1767100000000);
+ok("Doppelte Rückmeldung erzeugt nur ein Ereignis");
+
 // 8. Freigeben -> neuer Schlüssel erlaubt, neuer Code
 c = await callable("releaseDevice", { id: ID }, other.token);
 assert.notEqual(c.status, 200);

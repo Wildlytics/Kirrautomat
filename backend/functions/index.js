@@ -102,6 +102,10 @@ exports.checkin = onRequest({ cors: false }, async (req, res) => {
     operator: str(b.op, 32),
     resetReason: str(b.rst, 60),
     uptimeS: num(b.up, 0, 1e9),
+    // im Gerät wirklich aktive Einstellungen (ab Firmware 0.3.3)
+    awake: b.aw === 1 ? true : b.aw === 0 ? false : null,
+    checkinMin: num(b.ci, 1, 1440),
+    planCount: num(b.np, 0, 6),
   };
 
   // 3) Erledigte Befehle verbuchen
@@ -119,7 +123,12 @@ exports.checkin = onRequest({ cors: false }, async (req, res) => {
     if (!plan) {
       batch.set(devRef.collection("commands").doc(d.c), { status: ok ? "done" : "failed", doneAt: FieldValue.serverTimestamp() }, { merge: true });
     }
-    batch.set(devRef.collection("events").doc(), { type: "spread", source: plan ? "zeitplan" : "befehl", cmd: plan ? null : d.c, ok, durationS: s, level: l, at });
+    // Feste Kennung: Kommt dieselbe Rückmeldung nach einem Verbindungsabbruch erneut, entsteht kein zweites Ereignis
+    const pt = plan ? num(d.pt, 1.7e9, 4e9) : null;
+    const evId = pt ? "plan-" + pt : plan ? (t ? "plan-" + t : null) : "cmd-" + d.c;
+    const evRef = evId ? devRef.collection("events").doc(evId) : devRef.collection("events").doc();
+    batch.set(evRef, { type: "spread", source: plan ? "zeitplan" : "befehl", cmd: plan ? null : d.c, ok, durationS: s, level: l, at,
+      plannedAt: pt ? Timestamp.fromMillis(pt * 1000) : null });
     const ms = t ? t * 1000 : Date.now();
     if (ok && (!lastSpread || ms >= lastSpread.ms)) lastSpread = { durationS: s, level: l, at, ms };
   }

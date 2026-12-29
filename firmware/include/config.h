@@ -5,7 +5,7 @@
 // Board: LilyGO T-SIM7000G (ESP32-WROVER-B), Pins laut LilyGO-Wiki
 // ---------------------------------------------------------------------------
 
-#define FW_VERSION "0.3.2-zeitplan"
+#define FW_VERSION "0.3.3-rueckmeldung"
 
 // Modem SIM7000G
 #define UART_BAUD      115200
@@ -80,3 +80,9 @@
 #define PRESYNC_AFTER_S 1800      // letzter Uhr-Abgleich älter als 30 min -> vor dem Termin extra abgleichen
 #define PRESYNC_LEAD_S 240        // Vorlauf für den Abgleich-Kontakt (Modem an, Netz, Server: typ. 30-90 s)
 #define CLOCK_TOL 0.02            // angenommene Restungenauigkeit der Board-Uhr (2 %), bis die Messung greift
+#define CATCHUP_S 900             // verpasste Fütterung bis 15 min später nachholen
+#define NEWPLAN_GRACE_S 300       // gerade erst empfangener Plan: höchstens 5 min rückwirkend
+#define PLAN_FIRST_S 120          // Fütterung in höchstens 2 min: erst streuen, dann Kontakt
+#define NET_ABORT_S 30            // Netzsuche 30 s vor der Fütterung abbrechen
+#define RETRY_MIN 10              // erster neuer Versuch nach fehlgeschlagenem Kontakt
+#define REPORT_MAX_MIN 60         // solange eine Rückmeldung offen ist, spätestens nach 60 min erneut versuchen

@@ -228,6 +228,8 @@ static void configureRadio(uint8_t cnmp, uint8_t cmnb) {
   printAt("+CGDCONT?");
 }
 
+static bool planPressing(int64_t withinS);  // Fütterung fällig oder in höchstens withinS Sekunden
+
 // Wartet auf die Anmeldung und meldet alle 30 s den Zwischenstand.
 static bool waitForRegistration(uint32_t maxMs) {
   uint32_t t0 = millis();
@@ -235,6 +237,10 @@ static bool waitForRegistration(uint32_t maxMs) {
   bool first = true;
   while (millis() - t0 < maxMs) {
     if (modem.isNetworkConnected()) return true;
+    if (planPressing(NET_ABORT_S)) {
+      SerialMon.println(F("Netzsuche unterbrochen: Fuetterung hat Vorrang."));
+      return false;
+    }
     if (first || millis() - lastPrint >= 30000UL) {
       first = false;
       lastPrint = millis();
@@ -480,6 +486,7 @@ static const char *resetReason() {
 String g_rat = "?";
 static Preferences prefs;
 static String g_devId, g_devKey;
+static uint32_t nowEpoch();
 static uint8_t g_level = 5;                 // Streuweite 1..10 (vom Server)
 static uint16_t g_checkinMin = CHECKIN_DEFAULT_MIN;
 static uint32_t g_lastCheckin = 0;
@@ -488,7 +495,7 @@ static bool g_planLogPending = false;
 static bool g_firstCheckin = true;
 static String g_lastPair;
 // Erledigtes, das beim nächsten Check-in gemeldet wird – im RTC-Speicher, überlebt den Tiefschlaf
-struct DoneRec { char c[24]; bool ok; bool plan; uint16_t s; uint8_t l; uint32_t t; };
+struct DoneRec { char c[24]; bool ok; bool plan; uint16_t s; uint8_t l; uint32_t t; uint32_t pt; };  // t = tatsächlicher Start, pt = geplant
 RTC_DATA_ATTR static DoneRec g_done[8];
 RTC_DATA_ATTR static int g_doneCount = 0;
 // Uhr: Abgleich mit dem Server, gemessene Gangabweichung der Board-Uhr
@@ -498,6 +505,8 @@ RTC_DATA_ATTR static bool rtc_driftKnown = false;
 RTC_DATA_ATTR static int64_t rtc_nextCheckin = 0; // echte Zeit des nächsten Kontakts
 RTC_DATA_ATTR static int64_t rtc_lastPlan = 0;    // zuletzt ausgeführter Zeitplan-Termin
 RTC_DATA_ATTR static uint32_t rtc_wakes = 0;
+RTC_DATA_ATTR static uint8_t rtc_fails = 0;         // Kontakte in Folge ohne Erfolg
+static bool g_cfgChanged = false;                   // letzter Kontakt brachte neue Einstellungen
 RTC_DATA_ATTR static bool rtc_presync = false;     // dieses Aufwachen ist der Uhr-Abgleich vor einem Zeitplan
 // Einstellungen (zusätzlich im Flash, damit sie auch nach Stromausfall gelten)
 struct Plan { uint8_t mask; uint8_t mode; int16_t val; uint8_t dur; };
@@ -506,11 +515,25 @@ static int g_planCount = 0;
 static bool g_awake = true;
 static float g_lat = 49.11f, g_lon = 9.74f;
 
-static void addDone(const char *c, bool ok, bool plan, uint16_t s, uint8_t l, uint32_t t) {
+// Rückmeldungen liegen zusätzlich im Flash, damit sie einen Stromausfall überstehen.
+static void saveDone() {
+  if (g_doneCount) prefs.putBytes("dn", g_done, sizeof(DoneRec) * g_doneCount);
+  else if (prefs.isKey("dn")) prefs.remove("dn");
+}
+// Wird VOR dem Motorstart mit ok = false angelegt. Fällt der Strom beim Streuen aus,
+// meldet der Automat diese Streuung danach als Fehler, statt sie zu verschweigen.
+static void beginDone(const char *c, bool plan, uint16_t s, uint8_t l, uint32_t pt) {
   if (g_doneCount >= 8) memmove(&g_done[0], &g_done[1], sizeof(DoneRec) * 7), g_doneCount = 7;
   DoneRec &d = g_done[g_doneCount++];
+  memset(&d, 0, sizeof(d));
   strlcpy(d.c, c, sizeof(d.c));
-  d.ok = ok; d.plan = plan; d.s = s; d.l = l; d.t = t;
+  d.plan = plan; d.s = s; d.l = l; d.t = nowEpoch(); d.pt = pt;
+  saveDone();
+}
+static void finishDone() {
+  if (!g_doneCount) return;
+  g_done[g_doneCount - 1].ok = true;
+  saveDone();
 }
 
 static uint8_t levelToPct(uint8_t lvl) {
@@ -540,6 +563,10 @@ static void ensureDeviceKey() {
   g_lat = prefs.getFloat("lat", 49.11f);
   g_lon = prefs.getFloat("lon", 9.74f);
   g_planCount = prefs.getBytes("pl", g_plans, sizeof(g_plans)) / sizeof(Plan);
+  // Nach einem Stromausfall ist der RTC-Speicher leer: Stand aus dem Flash holen
+  if (!rtc_lastPlan) rtc_lastPlan = prefs.getLong64("lp", 0);
+  if (!g_doneCount && prefs.isKey("dn") && prefs.getBytesLength("dn") <= sizeof(g_done))
+    g_doneCount = prefs.getBytes("dn", g_done, sizeof(g_done)) / sizeof(DoneRec);
 }
 
 // Tage seit 1970 für ein Datum (ohne Zeitzonen-Bibliothek)
@@ -626,16 +653,18 @@ static int64_t nextPlan(int64_t after, uint8_t *dur) {
   return best;
 }
 
-// Fälliger Termin (erreicht, noch nicht ausgeführt, höchstens 5 min verpasst)?
-static int64_t duePlan(int64_t now, uint8_t *dur) {
-  if (!rtc_lastPlan) {  // nach Kaltstart nichts nachholen, erst ab jetzt planen
-    rtc_lastPlan = now;
-    return 0;
-  }
-  int64_t from = now - 300 > rtc_lastPlan ? now - 300 : rtc_lastPlan;
-  int64_t t = nextPlan(from, dur);
-  if (t && t <= now + 1) return t;
-  return 0;
+// Nächster noch offener Termin: verpasste zählen bis CATCHUP_S Sekunden zurück mit. 0 = keiner.
+static int64_t openPlan(uint8_t *dur) {
+  int64_t now = nowEpoch();
+  if (!now) return 0;
+  if (!rtc_lastPlan) rtc_lastPlan = now;  // allererster Start: nichts nachholen
+  int64_t from = now - CATCHUP_S > rtc_lastPlan ? now - CATCHUP_S : rtc_lastPlan;
+  return nextPlan(from, dur);
+}
+static bool planPressing(int64_t withinS) {
+  uint8_t dur;
+  int64_t t = openPlan(&dur);
+  return t && t - (int64_t)nowEpoch() <= withinS;
 }
 
 static void runPlan(int64_t t, uint8_t dur);
@@ -669,6 +698,8 @@ static void spread(uint16_t seconds, uint8_t lvl) {
 // Gibt die Zahl der ausgeführten Befehle zurück, -1 bei Fehler.
 static int cloudCheckin() {
   SerialMon.println(F("\n=== Check-in beim Server ==="));
+  g_cfgChanged = false;
+  int64_t startedAt = nowEpoch();
   if (!modem.isNetworkConnected()) {
     SerialMon.println(F("Nicht im Netz angemeldet, warte bis 2 min..."));
     if (!waitForRegistration(120000UL)) {
@@ -701,6 +732,9 @@ static int cloudCheckin() {
   req["op"] = modem.getOperator();
   if (g_firstCheckin) req["rst"] = resetReason();
   req["up"] = millis() / 1000;
+  req["aw"] = g_awake ? 1 : 0;  // im Gerät wirklich aktive Einstellungen
+  req["ci"] = g_checkinMin;
+  req["np"] = g_planCount;
   JsonArray done = req["done"].to<JsonArray>();
   for (int i = 0; i < g_doneCount; i++) {
     JsonObject o = done.add<JsonObject>();
@@ -710,6 +744,7 @@ static int cloudCheckin() {
     o["l"] = g_done[i].l;
     if (g_done[i].plan) o["p"] = true;
     if (g_done[i].t) o["t"] = g_done[i].t;
+    if (g_done[i].pt) o["pt"] = g_done[i].pt;
   }
   String body;
   serializeJson(req, body);
@@ -766,6 +801,7 @@ static int cloudCheckin() {
     return -1;
   }
   g_doneCount = 0;  // Server hat das Erledigte übernommen
+  saveDone();
 
   JsonDocument res;
   if (deserializeJson(res, resp)) {
@@ -776,9 +812,9 @@ static int cloudCheckin() {
   uint8_t lvl = res["lvl"] | g_level;
   uint16_t ci = res["ci"] | g_checkinMin;
   if (lvl != g_level) { g_level = lvl; prefs.putUChar("lvl", lvl); }
-  if (ci != g_checkinMin && ci >= 1 && ci <= 1440) { g_checkinMin = ci; prefs.putUShort("ci", ci); }
+  if (ci != g_checkinMin && ci >= 1 && ci <= 1440) { g_checkinMin = ci; prefs.putUShort("ci", ci); g_cfgChanged = true; }
   bool aw = (res["aw"] | 1) != 0;
-  if (aw != g_awake) { g_awake = aw; prefs.putBool("aw", aw); }
+  if (aw != g_awake) { g_awake = aw; prefs.putBool("aw", aw); g_cfgChanged = true; }
   float lat = res["lat"] | g_lat, lon = res["lon"] | g_lon;
   if (lat != g_lat || lon != g_lon) { g_lat = lat; g_lon = lon; prefs.putFloat("lat", lat); prefs.putFloat("lon", lon); }
   Plan np[6];
@@ -791,6 +827,10 @@ static int cloudCheckin() {
     memcpy(g_plans, np, sizeof(Plan) * nc);
     g_planCount = nc;
     prefs.putBytes("pl", g_plans, sizeof(Plan) * nc);
+    g_cfgChanged = true;
+    // Neue Pläne nicht rückwirkend ausführen (höchstens 5 min, falls der Plan gerade erst ankam)
+    int64_t floorT = (startedAt ? startedAt : (int64_t)nowEpoch()) - NEWPLAN_GRACE_S;
+    if (rtc_lastPlan < floorT) rtc_lastPlan = floorT;
   }
   SerialMon.printf("Einstellungen: Stufe %u (Motor %u %%), Kontakt alle %u min, %s, %d Zeitplan/-plaene\n", g_level,
                    levelToPct(g_level), g_checkinMin, g_awake ? "Testbetrieb (wach)" : "Tiefschlaf", g_planCount);
@@ -817,12 +857,26 @@ static int cloudCheckin() {
     uint16_t sec = c["s"] | 0;
     uint8_t l = c["l"] | g_level;
     if (!id.length() || sec == 0) continue;
+    beginDone(id.c_str(), false, sec, l, 0);
     spread(sec, l);
-    addDone(id.c_str(), true, false, sec, l, nowEpoch());
+    finishDone();
     executed++;
   }
   if (!executed) SerialMon.println(F("Keine Befehle."));
   return executed;
+}
+
+// Nächsten Kontakt festlegen. Nach Fehlern 10, 20, 40 ... min warten, höchstens das eingestellte Intervall.
+static void scheduleContact(bool ok) {
+  uint32_t waitMin = g_checkinMin;
+  if (ok) rtc_fails = 0;
+  else {
+    uint32_t retry = RETRY_MIN << (rtc_fails < 6 ? rtc_fails : 6);
+    if (g_doneCount && retry > REPORT_MAX_MIN) retry = REPORT_MAX_MIN;  // offene Rückmeldung: mindestens stündlich
+    if (retry < waitMin) waitMin = retry;
+    if (rtc_fails < 250) rtc_fails++;
+  }
+  if (nowEpoch()) rtc_nextCheckin = (int64_t)nowEpoch() + (int64_t)waitMin * 60;
 }
 
 static void runCheckin(bool forceLog) {
@@ -831,9 +885,10 @@ static void runCheckin(bool forceLog) {
   g_ledMode = 1;
   int r = cloudCheckin();
   // Nach dem Streuen gleich nochmal melden, damit die Testseite "erledigt" sofort zeigt
-  for (int i = 0, more = r; i < 3 && more > 0; i++) more = cloudCheckin();
+  // (auch nach geänderten Einstellungen, damit die Testseite den im Gerät aktiven Stand zeigt)
+  for (int i = 0, more = r; i < 3 && (more > 0 || g_cfgChanged) && !planPressing(NET_ABORT_S); i++) more = cloudCheckin();
   g_lastCheckin = millis();
-  if (nowEpoch()) rtc_nextCheckin = (int64_t)nowEpoch() + (r < 0 ? min<uint32_t>(g_checkinMin, 10) : g_checkinMin) * 60;
+  scheduleContact(r >= 0 && g_doneCount == 0);  // unbestätigte Rückmeldungen bald erneut senden
   g_ledMode = 2;
   g_netBusy = false;
   bool failLog = (r < 0) && (lastFailLog == 0 || millis() - lastFailLog > 600000UL);
@@ -904,19 +959,35 @@ static void buttonMotorTask(void *) {
 // ---------------------------------------------------------------------------
 static void runPlan(int64_t t, uint8_t dur) {
   // bis zur Sekunde warten (Wecker klingelt bewusst etwas früher)
-  while ((int64_t)nowEpoch() < t && (t - (int64_t)nowEpoch()) < 120) delay(200);
+  while ((int64_t)nowEpoch() < t && (t - (int64_t)nowEpoch()) <= PLAN_FIRST_S + 10) delay(200);
   time_t tt = (time_t)t;
   struct tm lt;
   localtime_r(&tt, &lt);
-  SerialMon.printf("ZEITPLAN %02d:%02d:%02d -> ", lt.tm_hour, lt.tm_min, lt.tm_sec);
+  SerialMon.printf("ZEITPLAN %02d:%02d:%02d (%+lld s) -> ", lt.tm_hour, lt.tm_min, lt.tm_sec, (long long)((int64_t)nowEpoch() - t));
+  rtc_lastPlan = t;  // vor dem Motorstart merken: nach einem Stromausfall nicht doppelt streuen
+  prefs.putLong64("lp", t);
+  beginDone("plan", true, dur, g_level, (uint32_t)t);
   spread(dur, g_level);
-  rtc_lastPlan = t;
-  addDone("plan", true, true, dur, g_level, (uint32_t)t);
+  finishDone();
   g_planLogPending = true;
 }
 
+// Alle fälligen und unmittelbar bevorstehenden Fütterungen ausführen
+static bool servePlans() {
+  bool ran = false;
+  while (planPressing(PLAN_FIRST_S)) {
+    uint8_t dur = 0;
+    int64_t t = openPlan(&dur);
+    runPlan(t, dur);
+    ran = true;
+  }
+  return ran;
+}
+
 // Modem nach dem Tiefschlaf einschalten und anmelden (Einstellungen bleiben im Modem gespeichert)
+static bool g_modemUsed = false;
 static bool quickNetwork() {
+  g_modemUsed = true;
   SerialMon.println(F("Modem einschalten..."));
   if (!modemPowerOn()) {
     SerialMon.println(F("FEHLER: Modem antwortet nicht."));
@@ -939,6 +1010,7 @@ static bool quickNetwork() {
     SerialMon.printf("Im Netz nach %lu s\n", (unsigned long)((millis() - t0) / 1000));
     return true;
   }
+  if (planPressing(NET_ABORT_S)) return false;
   SerialMon.println(F("Anmeldung dauert - setze Funk neu..."));
   configureRadio(38, 1);
   bool ok = waitForRegistration(180000UL);
@@ -952,36 +1024,64 @@ static void modemOff() {
   modem.waitResponse(10000L, "NORMAL POWER DOWN");
 }
 
-static void goToSleep() {
+// Fütterungen und Kontakt nach dem Aufwachen. Reihenfolge: erst streuen, dann melden.
+static void contactCycle(bool contactDue) {
+  for (int i = 0; i < 4; i++) {
+    bool ran = servePlans();
+    if (!contactDue && !ran) return;
+    contactDue = false;
+    g_netBusy = true;
+    g_ledMode = 1;
+    bool net = quickNetwork();
+    g_netBusy = false;
+    if (net) {
+      runCheckin(g_planLogPending);
+      g_planLogPending = false;
+    } else {
+      scheduleContact(false);
+    }
+    if (!planPressing(PLAN_FIRST_S)) return;  // sonst: Fütterung wurde während des Kontakts fällig
+  }
+}
+
+// Berechnet die Schlafdauer in Sekunden der Board-Uhr
+static double planSleep(int64_t *targetOut, bool *forPlanOut) {
   int64_t now = nowEpoch();
-  if (!rtc_lastPlan && now) rtc_lastPlan = now;  // ab jetzt planen (sonst würde der erste Termin übersprungen)
   uint8_t dur = 0;
-  int64_t plan = now ? nextPlan(now, &dur) : 0;
+  int64_t plan = openPlan(&dur);  // auch gerade erst verpasste Termine
   int64_t target = rtc_nextCheckin;
   if (!now || !target || target <= now) target = now + (int64_t)g_checkinMin * 60;
   bool forPlan = plan && plan < target;
   rtc_presync = false;
-  if (forPlan) {
-    target = plan;
+  if (plan) {
     // Vor einem Zeitplan die Uhr frisch abgleichen, wenn der letzte Abgleich länger her ist:
     // Zwischen-Wecken mit Kontakt zum Server, Vorlauf = Zeit für den Kontakt + Uhr-Toleranz.
+    // Gilt auch, wenn der normale Kontakt erst knapp vor dem Termin läge.
     int64_t unsynced = plan - rtc_syncReal;
-    if (unsynced > PRESYNC_AFTER_S) {
-      int64_t lead = PRESYNC_LEAD_S + (int64_t)(unsynced * CLOCK_TOL);
-      if (lead > 15 * 60) lead = 15 * 60;
-      if (plan - lead > now + 60) {
-        target = plan - lead;
-        rtc_presync = true;
-        forPlan = false;
-      }
+    int64_t lead = PRESYNC_LEAD_S + (int64_t)(unsynced * CLOCK_TOL);
+    if (lead > 15 * 60) lead = 15 * 60;
+    if (unsynced > PRESYNC_AFTER_S && plan - lead < target && plan - lead > now + 60) {
+      target = plan - lead;
+      rtc_presync = true;
+      forPlan = false;
     }
   }
+  if (forPlan) target = plan;
   int64_t wait = target - now;
-  if (!now) wait = (int64_t)g_checkinMin * 60;
+  if (!now) wait = min<int64_t>((int64_t)g_checkinMin * 60, RETRY_MIN * 60);  // Uhrzeit unbekannt: bald neu versuchen
   // Weckzeit in Board-Sekunden. Für Zeitpläne etwas früher (5 s + Uhr-Toleranz), gestreut wird auf die Sekunde.
   double early = forPlan ? 5 + wait * CLOCK_TOL : 0;
   double boardSec = (double)wait / (1.0 + rtc_drift) - early;
   if (boardSec < 2) boardSec = 2;
+  *targetOut = target;
+  *forPlanOut = forPlan;
+  return boardSec;
+}
+
+static void goToSleep() {
+  int64_t target = 0;
+  bool forPlan = false;
+  double boardSec = planSleep(&target, &forPlan);
   time_t tt = (time_t)target;
   struct tm lt;
   localtime_r(&tt, &lt);
@@ -1048,21 +1148,11 @@ void setup() {
     SerialMon.printf("\n--- Aufgewacht (%s) %02d:%02d:%02d, %s ---\n", wake == ESP_SLEEP_WAKEUP_EXT0 ? "BOOT-Taste" : "Wecker",
                      lt.tm_hour, lt.tm_min, lt.tm_sec, FW_VERSION);
     xTaskCreate(buttonMotorTask, "taste", 4096, nullptr, 2, nullptr);
-    uint8_t dur = 0;
-    int64_t due = duePlan((int64_t)now + 6, &dur);  // Wecker klingelt bis zu 5 s vor dem Termin
-    if (due) runPlan(due, dur);
-    bool checkinDue = wake == ESP_SLEEP_WAKEUP_EXT0 || rtc_presync || !rtc_nextCheckin || (int64_t)nowEpoch() >= rtc_nextCheckin - 10;
     if (rtc_presync) SerialMon.println(F("Uhr-Abgleich vor dem naechsten Zeitplan."));
-    if (checkinDue) {
-      g_netBusy = true;
-      g_ledMode = 1;
-      bool net = quickNetwork();
-      g_netBusy = false;
-      if (net) runCheckin(g_planLogPending);
-      else rtc_nextCheckin = (int64_t)nowEpoch() + 10 * 60;  // in 10 min erneut versuchen
-      g_planLogPending = false;
-      if (!g_awake) modemOff();
-    }
+    bool contactDue = wake == ESP_SLEEP_WAKEUP_EXT0 || rtc_presync || !now || !rtc_nextCheckin ||
+                      (int64_t)now >= rtc_nextCheckin - 10;
+    contactCycle(contactDue);
+    if (!g_awake && g_modemUsed) modemOff();
     if (!g_awake) goToSleep();
     SerialMon.println(F("Testbetrieb: bleibe wach."));
     printHelp();
@@ -1088,7 +1178,8 @@ void setup() {
   sendRemoteLog("Kirrautomat: Start");  // immer, auch falls der Check-in danach scheitert
   g_netBusy = false;
   runCheckin(true);  // erster Check-in, Protokoll (mit Kopplungscode) geht ans Handy
-  if (!g_awake && nowEpoch()) {
+  if (!g_awake) {  // auch ohne Netz schlafen, sonst ist der Akku schnell leer
+    contactCycle(false);
     modemOff();
     goToSleep();
   }
@@ -1126,8 +1217,8 @@ void loop() {
   if (millis() - lastPlanCheck > 1000 && nowEpoch()) {
     lastPlanCheck = millis();
     uint8_t dur = 0;
-    int64_t due = duePlan(nowEpoch(), &dur);
-    if (due) {
+    int64_t due = openPlan(&dur);
+    if (due && due <= (int64_t)nowEpoch()) {
       runPlan(due, dur);
       g_checkinNow = true;  // gleich melden
     }
@@ -1138,7 +1229,8 @@ void loop() {
     g_checkinNow = false;
     g_planLogPending = false;
     runCheckin(logIt);
-    if (!g_awake && nowEpoch()) {  // auf Tiefschlaf umgestellt
+    if (!g_awake) {  // auf Tiefschlaf umgestellt
+      contactCycle(false);
       modemOff();
       goToSleep();
     }

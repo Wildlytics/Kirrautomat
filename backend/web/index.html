@@ -224,7 +224,7 @@ document.addEventListener("pointerup", () => { dragging = false; if (renderLater
 document.addEventListener("focusout", () => { if (renderLater) { renderLater = false; setTimeout(render, 50); } });
 function busy() {
   const a = document.activeElement;
-  return dragging || (a && $main.contains(a) && (a.tagName === "SELECT" || (a.tagName === "INPUT" && a.type !== "range")));
+  return dragging || (a && $main.contains(a) && (a.tagName === "SELECT" || (a.tagName === "INPUT" && a.type !== "range" && a.type !== "checkbox")));
 }
 
 function render() {
@@ -334,6 +334,11 @@ function renderDetail(dev) {
   const ciLabel = (m) => (m < 60 ? m + " min" : m / 60 + " h");
   const ciOpts = [...new Set([...INTERVALS, cfg.checkinMin])].sort((a, b) => a - b)
     .map((m) => `<option value="${m}" ${m === cfg.checkinMin ? "selected" : ""}>alle ${ciLabel(m)}</option>`).join("");
+  // Vom Automaten zurückgemeldeter Stand (ab Firmware 0.3.3)
+  const wantPlans = (cfg.schedules || []).filter((p) => p.on !== false && (p.days || []).length).length;
+  const same = st.awake === cfg.awake && st.checkinMin === cfg.checkinMin && st.planCount === wantPlans;
+  const activeHtml = typeof st.awake !== "boolean" ? "" :
+    `<div class="muted" style="color:${same ? "#66BB6A" : "#FFC107"}">Im Automaten aktiv: ${st.awake ? "Testbetrieb (wach)" : "Tiefschlaf"} · Kontakt alle ${ciLabel(st.checkinMin)} · ${st.planCount} Zeitpläne${same ? "" : " – Änderung wartet auf den nächsten Kontakt"}</div>`;
   const plansHtml = state.draft.map((p, i) => {
     const mode = p.mode === "sunset" ? "sunset" : "time";
     const days = new Set(p.days || []);
@@ -424,6 +429,7 @@ function renderDetail(dev) {
       <div class="hint">${cfg.awake
         ? "Testbetrieb: Der Automat bleibt wach und reagiert schnell. Der Akku wird so aber schnell leer – für den Einsatz im Revier ausschalten."
         : `Tiefschlaf: Zwischen den Kontakten schläft der Automat (Modem aus). Befehle wie „Jetzt streuen“ kommen erst beim nächsten Kontakt an – bis zu ${ciLabel(cfg.checkinMin)} später. Zeitpläne laufen trotzdem pünktlich: Der Automat weckt sich selbst zur geplanten Zeit und gleicht seine Uhr bei jedem Kontakt ab. Längere Abstände = längere Akkulaufzeit. Die BOOT-Taste weckt ihn sofort.`}</div>
+      ${activeHtml}
       <label class="label">Standort für den Sonnenuntergang</label>
       <div class="grid2">
         <input id="lat" class="field" type="number" step="0.0001" min="-90" max="90" value="${cfg.lat}" aria-label="Breitengrad">
@@ -435,7 +441,7 @@ function renderDetail(dev) {
     <section class="card">
       <p class="h2">Letzte Ereignisse</p>
       ${state.events.length ? `<div class="list">${state.events.map((e) =>
-        `<div class="item"><span class="grow">${esc(when(toDate(e.at)))} · ${e.source === "zeitplan" ? "Zeitplan" : "Befehl"} · ${e.durationS ?? "–"} s · Stufe ${e.level ?? "–"}</span>
+        `<div class="item"><span class="grow">${esc(when(toDate(e.at)))} · ${e.source === "zeitplan" ? "Zeitplan" + (e.plannedAt ? " " + hhmm(toDate(e.plannedAt)) : "") : "Befehl"} · ${e.durationS ?? "–"} s · Stufe ${e.level ?? "–"}</span>
          <span class="pill" style="border:1px solid ${e.ok ? "#66BB6A" : "#ff7961"};color:${e.ok ? "#66BB6A" : "#ff7961"}">${e.ok ? "ok" : "Fehler"}</span></div>`).join("")}</div>`
         : `<div class="muted">Noch keine.</div>`}
     </section>
@@ -445,6 +451,8 @@ function renderDetail(dev) {
     <p class="muted center">Geräte-ID ${esc(dev.id)}</p>`;
 
   const dref = doc(db, "devices", dev.id);
+  // Immer nur das geänderte Feld speichern ("config.awake" usw.), nie die ganze Konfiguration:
+  // Sonst überschreibt eine noch nicht neu gezeichnete Seite andere Einstellungen mit alten Werten.
   const save = async (patch) => {
     try { await updateDoc(dref, patch); }
     catch (e) { state.msg = "Speichern fehlgeschlagen: " + e.message; render(); }
@@ -458,20 +466,20 @@ function renderDetail(dev) {
     document.getElementById("lvlv").textContent = "Stufe " + $lvl.value;
     document.getElementById("lvlhint").textContent = "Motorleistung " + motorPct(+$lvl.value) + " % · gilt für Sofort-Streuen und Zeitpläne";
   };
-  $lvl.onchange = () => save({ config: { ...cfg, level: +$lvl.value } });
+  $lvl.onchange = () => save({ "config.level": +$lvl.value });
 
-  document.getElementById("ci").onchange = (e) => save({ config: { ...cfg, checkinMin: +e.target.value } });
-  document.getElementById("awake").onchange = (e) => save({ config: { ...cfg, awake: e.target.checked } });
+  document.getElementById("ci").onchange = (e) => save({ "config.checkinMin": +e.target.value });
+  document.getElementById("awake").onchange = (e) => save({ "config.awake": e.target.checked });
   const saveLoc = () => {
     const lat = parseFloat(document.getElementById("lat").value), lon = parseFloat(document.getElementById("lon").value);
-    if (isFinite(lat) && isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) save({ config: { ...cfg, lat, lon } });
+    if (isFinite(lat) && isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) save({ "config.lat": lat, "config.lon": lon });
   };
   document.getElementById("lat").onchange = saveLoc;
   document.getElementById("lon").onchange = saveLoc;
   document.getElementById("geo").onclick = () => {
     if (!navigator.geolocation) return alert("Standort ist in diesem Browser nicht verfügbar.");
     navigator.geolocation.getCurrentPosition(
-      (pos) => save({ config: { ...cfg, lat: Math.round(pos.coords.latitude * 10000) / 10000, lon: Math.round(pos.coords.longitude * 10000) / 10000 } }),
+      (pos) => save({ "config.lat": Math.round(pos.coords.latitude * 10000) / 10000, "config.lon": Math.round(pos.coords.longitude * 10000) / 10000 }),
       (err) => alert("Standort nicht ermittelt: " + err.message), { enableHighAccuracy: true, timeout: 15000 });
   };
 
@@ -513,7 +521,7 @@ function renderDetail(dev) {
     const bad = state.draft.findIndex((p) => p.on !== false && !(p.days || []).length);
     if (bad >= 0) { alert(`Zeitplan ${bad + 1}: bitte mindestens einen Wochentag wählen.`); return; }
     try {
-      await updateDoc(dref, { config: { ...cfg, schedules: state.draft } });
+      await updateDoc(dref, { "config.schedules": state.draft });
       state.dirty = false; state.saved = "Gespeichert ✓"; state.draft = null; render();
     } catch (e) { state.msg = "Speichern fehlgeschlagen: " + e.message; render(); }
   };
@@ -525,7 +533,7 @@ function renderDetail(dev) {
     ev.target.disabled = true;
     try {
       await addDoc(collection(dref, "commands"), {
-        type: "spread", durationS: state.durationS, level: cfg.level, status: "pending",
+        type: "spread", durationS: state.durationS, level: +$lvl.value, status: "pending",
         createdAt: serverTimestamp(), createdBy: state.user.uid,
       });
     } catch (e) { state.msg = "Befehl nicht gespeichert: " + e.message; render(); }
