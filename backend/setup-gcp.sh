@@ -71,8 +71,12 @@ gcloud iam service-accounts describe "$SA_EMAIL" >/dev/null 2>&1 \
 for ROLE in roles/firebase.admin roles/cloudfunctions.admin roles/run.admin roles/iam.serviceAccountUser \
             roles/artifactregistry.admin roles/cloudbuild.builds.editor roles/serviceusage.serviceUsageConsumer \
             roles/eventarc.admin; do
-  gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$SA_EMAIL" \
-    --role="$ROLE" --condition=None --quiet >/dev/null || fail "Rolle $ROLE"
+  for TRY in 1 2 3 4 5 6; do
+    gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$SA_EMAIL" \
+      --role="$ROLE" --condition=None --quiet >/dev/null 2>&1 && break
+    [ "$TRY" = 6 ] && fail "Rolle $ROLE"
+    echo "  ... neues Konto noch nicht ueberall bekannt, warte 10 s"; sleep 10
+  done
 done
 ok "Konto $SA_EMAIL mit Deploy-Rechten"
 
