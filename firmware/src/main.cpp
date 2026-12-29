@@ -598,33 +598,35 @@ static int cloudCheckin() {
   ssl.setDebugLevel(1);
   ssl.setX509Time(nowEpoch());
   SerialMon.printf("Freier Speicher vor TLS: %u Bytes\n", (unsigned)ESP.getFreeHeap());
-  HttpClient http(ssl, CLOUD_HOST, 443);
-  http.setHttpResponseTimeout(30000);
   uint32_t t0 = millis();
   int status = -1;
   String resp;
-  http.beginRequest();
-  int err = http.post(CLOUD_PATH);
-  if (err == 0) {
-    http.sendHeader("Content-Type", "application/json");
-    http.sendHeader("Content-Length", (int)body.length());
-    http.beginBody();
-    http.print(body);
-    http.endRequest();
-    status = http.responseStatusCode();
-    if (status > 0) {
-      http.skipResponseHeaders();
-      resp = http.responseBody();
+  {
+    HttpClient http(ssl, CLOUD_HOST, 443);
+    http.setHttpResponseTimeout(30000);
+    http.beginRequest();
+    int err = http.post(CLOUD_PATH);
+    if (err == 0) {
+      http.sendHeader("Content-Type", "application/json");
+      http.sendHeader("Content-Length", (int)body.length());
+      http.beginBody();
+      http.print(body);
+      http.endRequest();
+      status = http.responseStatusCode();
+      if (status > 0) {
+        http.skipResponseHeaders();
+        resp = http.responseBody();
+      }
+    } else {
+      SerialMon.printf("FEHLER: Verbindung zum Server (verschlüsselt) fehlgeschlagen, Code %d\n", err);
     }
-  } else {
-    SerialMon.printf("FEHLER: Verbindung zum Server (verschlüsselt) fehlgeschlagen, Code %d\n", err);
+    if (status <= 0) {
+      char e[120] = {0};
+      int code = ssl.getLastSSLError(e, sizeof(e));
+      SerialMon.printf("TLS-Fehler %d: %s\n", code, e);
+    }
+    http.stop();
   }
-  if (status <= 0) {
-    char e[120] = {0};
-    int code = ssl.getLastSSLError(e, sizeof(e));
-    SerialMon.printf("TLS-Fehler %d: %s\n", code, e);
-  }
-  http.stop();
   delete sslp;
   dataDisconnect();
   SerialMon.printf("Server-Antwort: Status %d nach %lu ms\n", status, (unsigned long)(millis() - t0));
@@ -786,6 +788,7 @@ void setup() {
   g_netBusy = true;
   g_ledMode = 1;
   networkTest();
+  sendRemoteLog("Kirrautomat: Start");  // immer, auch falls der Check-in danach scheitert
   g_netBusy = false;
   runCheckin(true);  // erster Check-in, Protokoll (mit Kopplungscode) geht ans Handy
   printHelp();
