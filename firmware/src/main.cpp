@@ -953,6 +953,7 @@ static void modemOff() {
 
 static void goToSleep() {
   int64_t now = nowEpoch();
+  if (!rtc_lastPlan && now) rtc_lastPlan = now;  // ab jetzt planen (sonst würde der erste Termin übersprungen)
   uint8_t dur = 0;
   int64_t plan = now ? nextPlan(now, &dur) : 0;
   int64_t target = rtc_nextCheckin;
