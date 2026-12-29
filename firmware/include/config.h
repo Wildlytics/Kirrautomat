@@ -5,7 +5,7 @@
 // Board: LilyGO T-SIM7000G (ESP32-WROVER-B), Pins laut LilyGO-Wiki
 // ---------------------------------------------------------------------------
 
-#define FW_VERSION "0.1.8-dauer-an"
+#define FW_VERSION "0.1.9-drehzahltest"
 
 // Modem SIM7000G
 #define UART_BAUD      115200
@@ -62,3 +62,8 @@
 #define AUTO_FIRST_MS 30000UL    // erster automatischer Test 30 s nach dem Start
 #define AUTO_EVERY_MS 30000UL    // Pause zwischen den Messphasen
 #define HOLD_MS 60000UL          // Messphase: Ausgang 60 s fest an
+#define SWEEP_FROM 20             // Drehzahltest: erste Stufe in %
+#define SWEEP_INC 10              // Schrittweite in %
+#define SWEEP_STEP_MS 3000UL      // Dauer je Stufe
+#define SWEEP_PAUSE_MS 1500UL     // Stillstand zwischen den Stufen
+#define SWEEP_TOTAL_MS (((100 - SWEEP_FROM) / SWEEP_INC + 1) * (KICK_MS + SWEEP_STEP_MS + SWEEP_PAUSE_MS))

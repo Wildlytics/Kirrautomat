@@ -521,6 +521,23 @@ static void holdOutputForMeasuring() {
   SerialMon.printf("Ausgang AUS. Naechste Messphase in %lu s.\n", (unsigned long)(AUTO_EVERY_MS / 1000));
 }
 
+// Drehzahltest für die Streuweite: jede Stufe aus dem Stillstand, wie später im Betrieb
+static void speedSweep() {
+  SerialMon.printf("\n=== Drehzahltest GPIO%d, PWM %d Hz: je Stufe %u ms Anlauf mit 100 %%, dann %u s Stufe, %u s Pause ===\n",
+                   PIN_MOTOR, PWM_FREQ_HZ, (unsigned)KICK_MS, (unsigned)(SWEEP_STEP_MS / 1000),
+                   (unsigned)(SWEEP_PAUSE_MS / 1000));
+  for (uint8_t pct = SWEEP_FROM; pct <= 100; pct += SWEEP_INC) {
+    SerialMon.printf("Stufe %3u %%\n", pct);
+    motorSetPercent(100);
+    delay(KICK_MS);
+    motorSetPercent(pct);
+    delay(SWEEP_STEP_MS);
+    motorStop();
+    delay(SWEEP_PAUSE_MS);
+  }
+  SerialMon.printf("Drehzahltest fertig. Naechster in %lu s.\n", (unsigned long)(AUTO_EVERY_MS / 1000));
+}
+
 static bool buttonPressedClean() {
   for (int i = 0; i < 10; i++) {
     if (digitalRead(PIN_BOOT) != LOW) return false;
@@ -538,9 +555,9 @@ static void buttonMotorTask(void *) {
     // Messmodus: Motortest startet von selbst, ganz ohne Taste
     if (autoLeft > 0 && millis() > nextAuto && !g_motorRequest && !g_holdRequest) {
       autoLeft--;
-      SerialMon.printf("Automatische Messphase (danach noch %d)\n", autoLeft);
+      SerialMon.printf("Automatischer Drehzahltest (danach noch %d)\n", autoLeft);
       g_holdRequest = true;
-      nextAuto = millis() + HOLD_MS + AUTO_EVERY_MS;
+      nextAuto = millis() + SWEEP_TOTAL_MS + AUTO_EVERY_MS;
     }
     if (digitalRead(PIN_BOOT) == HIGH) armed = true;
     if (armed && millis() > lockUntil && buttonPressedClean()) {
@@ -561,7 +578,7 @@ static void buttonMotorTask(void *) {
     if (g_holdRequest) {
       g_holdRequest = false;
       g_ledMode = 3;
-      holdOutputForMeasuring();
+      speedSweep();
       g_ledMode = g_netBusy ? 1 : 2;
       g_motorLogPending = true;
     }
@@ -623,8 +640,8 @@ void setup() {
   xTaskCreate(buttonMotorTask, "taste", 4096, nullptr, 2, nullptr);
   SerialMon.println(F("BOOT-Taste ist bereit (Motortest)."));
   if (AUTO_MOTOR_RUNS > 0)
-    SerialMon.printf("MESSMODUS: %lu s nach dem Start geht GPIO%d fuer %lu s fest AN, dann %lu s Pause (%d x)\n",
-                     (unsigned long)(AUTO_FIRST_MS / 1000), PIN_MOTOR, (unsigned long)(HOLD_MS / 1000),
+    SerialMon.printf("TESTMODUS: %lu s nach dem Start Drehzahltest %u..100 %%, dann %lu s Pause (%d x)\n",
+                     (unsigned long)(AUTO_FIRST_MS / 1000), (unsigned)SWEEP_FROM,
                      (unsigned long)(AUTO_EVERY_MS / 1000), AUTO_MOTOR_RUNS);
 
   runNetworkTest("Kirrautomat: Start und Netztest");
