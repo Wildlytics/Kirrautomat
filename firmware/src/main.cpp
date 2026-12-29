@@ -479,7 +479,6 @@ static String g_lastPair;
 struct DoneCmd { String c; bool ok; uint16_t s; uint8_t l; };
 static DoneCmd g_done[6];
 static int g_doneCount = 0;
-static ESP_SSLClient ssl;
 
 static uint8_t levelToPct(uint8_t lvl) {
   if (lvl < 1) lvl = 1;
@@ -590,7 +589,15 @@ static int cloudCheckin() {
   String body;
   serializeJson(req, body);
 
+  // Für jeden Check-in eine frische TLS-Sitzung (kein Zustand aus dem letzten Mal)
+  ESP_SSLClient *sslp = new ESP_SSLClient();
+  ESP_SSLClient &ssl = *sslp;
+  ssl.setClient(&gsmClient);
+  ssl.setCACert(ROOTS_PEM);
+  ssl.setBufferSizes(16384, 1024);
+  ssl.setDebugLevel(1);
   ssl.setX509Time(nowEpoch());
+  SerialMon.printf("Freier Speicher vor TLS: %u Bytes\n", (unsigned)ESP.getFreeHeap());
   HttpClient http(ssl, CLOUD_HOST, 443);
   http.setHttpResponseTimeout(30000);
   uint32_t t0 = millis();
@@ -612,7 +619,13 @@ static int cloudCheckin() {
   } else {
     SerialMon.printf("FEHLER: Verbindung zum Server (verschlüsselt) fehlgeschlagen, Code %d\n", err);
   }
+  if (status <= 0) {
+    char e[120] = {0};
+    int code = ssl.getLastSSLError(e, sizeof(e));
+    SerialMon.printf("TLS-Fehler %d: %s\n", code, e);
+  }
   http.stop();
+  delete sslp;
   dataDisconnect();
   SerialMon.printf("Server-Antwort: Status %d nach %lu ms\n", status, (unsigned long)(millis() - t0));
   g_firstCheckin = false;
@@ -671,7 +684,7 @@ static void runCheckin(bool forceLog) {
   g_lastCheckin = millis();
   g_ledMode = 2;
   g_netBusy = false;
-  bool failLog = (r < 0) && (lastFailLog == 0 || millis() - lastFailLog > 3600000UL);
+  bool failLog = (r < 0) && (lastFailLog == 0 || millis() - lastFailLog > 600000UL);
   if (failLog) lastFailLog = millis();
   if (forceLog || r > 0 || failLog || g_lastPair.length()) {
     g_netBusy = true;
@@ -767,10 +780,6 @@ void setup() {
   SerialMon.println(F("========================================"));
   printStatus();
 
-  ssl.setClient(&gsmClient);
-  ssl.setCACert(ROOTS_PEM);
-  ssl.setBufferSizes(16384, 1024);
-  ssl.setDebugLevel(1);
 
   xTaskCreate(buttonMotorTask, "taste", 4096, nullptr, 2, nullptr);
 
