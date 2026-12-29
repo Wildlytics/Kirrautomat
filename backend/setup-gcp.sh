@@ -15,8 +15,17 @@ ok()   { echo "  OK   $*"; }
 fail() { echo "  FEHLER $*"; exit 1; }
 
 echo "== Kirrautomat: Einrichtung Projekt $PROJECT =="
-gcloud config set project "$PROJECT" >/dev/null 2>&1 || fail "Projekt $PROJECT nicht gefunden. Mit dem richtigen Google-Konto angemeldet?"
-PNUM=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)') || fail "Projektnummer nicht lesbar"
+ACCOUNT=$(gcloud config get-value account 2>/dev/null)
+echo "  Angemeldet als: $ACCOUNT"
+gcloud config set project "$PROJECT" >/dev/null 2>&1
+PNUM=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)' 2>/dev/null)
+if [ -z "$PNUM" ]; then
+  echo "  FEHLER Das Konto $ACCOUNT hat keinen Zugriff auf das Projekt $PROJECT."
+  echo "         Projekte, die dieses Konto sieht:"
+  gcloud projects list --format='value(projectId)' 2>/dev/null | sed 's/^/           /'
+  echo "         Bitte die Cloud Shell mit dem Google-Konto oeffnen, mit dem das Firebase-Projekt angelegt wurde."
+  exit 1
+fi
 ok "Projekt $PROJECT (Nummer $PNUM)"
 
 BILLING=$(gcloud billing projects describe "$PROJECT" --format='value(billingEnabled)' 2>/dev/null)
