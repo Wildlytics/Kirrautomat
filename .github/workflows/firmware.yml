@@ -66,7 +66,13 @@ jobs:
         run: |
           mkdir -p _site
           cp web/flash/* _site/
-          cp firmware/.pio/build/t-sim7000g/kirrautomat.bin _site/
+          B=firmware/.pio/build/t-sim7000g
+          cp "$B/kirrautomat.bin" _site/
+          # Einzelteile: so bleibt der Einstellungsspeicher (NVS bei 0x9000, mit Geräteschlüssel) beim Flashen erhalten
+          cp "$B/bootloader.bin" _site/bootloader.bin
+          cp "$B/partitions.bin" _site/partitions.bin
+          cp ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin _site/boot_app0.bin
+          cp "$B/firmware.bin" _site/firmware.bin
           VERSION="$(grep -o 'FW_VERSION "[^"]*"' firmware/include/config.h | cut -d'"' -f2) (${GITHUB_SHA::7})"
           sed -i "s/__VERSION__/${VERSION}/g" _site/manifest.json _site/index.html
 
