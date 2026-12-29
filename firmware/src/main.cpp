@@ -9,6 +9,10 @@
 #include <LittleFS.h>
 #include <esp_system.h>
 #include <Preferences.h>
+#include <sys/time.h>
+#include <time.h>
+#include <driver/gpio.h>
+#include <driver/rtc_io.h>
 #include <ArduinoJson.h>
 #include <ESP_SSLClient.h>
 #include "roots.h"  // wird beim Bauen aus pki.goog erzeugt (Google Trust Services)
@@ -480,12 +484,33 @@ static uint8_t g_level = 5;                 // Streuweite 1..10 (vom Server)
 static uint16_t g_checkinMin = CHECKIN_DEFAULT_MIN;
 static uint32_t g_lastCheckin = 0;
 static volatile bool g_checkinNow = false;
+static bool g_planLogPending = false;
 static bool g_firstCheckin = true;
-static uint32_t g_epochBase = 0, g_epochMillis = 0;
 static String g_lastPair;
-struct DoneCmd { String c; bool ok; uint16_t s; uint8_t l; };
-static DoneCmd g_done[6];
-static int g_doneCount = 0;
+// Erledigtes, das beim nächsten Check-in gemeldet wird – im RTC-Speicher, überlebt den Tiefschlaf
+struct DoneRec { char c[24]; bool ok; bool plan; uint16_t s; uint8_t l; uint32_t t; };
+RTC_DATA_ATTR static DoneRec g_done[8];
+RTC_DATA_ATTR static int g_doneCount = 0;
+// Uhr: Abgleich mit dem Server, gemessene Gangabweichung der Board-Uhr
+RTC_DATA_ATTR static int64_t rtc_syncReal = 0;    // echte Zeit beim letzten Abgleich (s)
+RTC_DATA_ATTR static double rtc_drift = 0;        // relative Abweichung der Board-Uhr
+RTC_DATA_ATTR static bool rtc_driftKnown = false;
+RTC_DATA_ATTR static int64_t rtc_nextCheckin = 0; // echte Zeit des nächsten Kontakts
+RTC_DATA_ATTR static int64_t rtc_lastPlan = 0;    // zuletzt ausgeführter Zeitplan-Termin
+RTC_DATA_ATTR static uint32_t rtc_wakes = 0;
+// Einstellungen (zusätzlich im Flash, damit sie auch nach Stromausfall gelten)
+struct Plan { uint8_t mask; uint8_t mode; int16_t val; uint8_t dur; };
+static Plan g_plans[6];
+static int g_planCount = 0;
+static bool g_awake = true;
+static float g_lat = 49.11f, g_lon = 9.74f;
+
+static void addDone(const char *c, bool ok, bool plan, uint16_t s, uint8_t l, uint32_t t) {
+  if (g_doneCount >= 8) memmove(&g_done[0], &g_done[1], sizeof(DoneRec) * 7), g_doneCount = 7;
+  DoneRec &d = g_done[g_doneCount++];
+  strlcpy(d.c, c, sizeof(d.c));
+  d.ok = ok; d.plan = plan; d.s = s; d.l = l; d.t = t;
+}
 
 static uint8_t levelToPct(uint8_t lvl) {
   if (lvl < 1) lvl = 1;
@@ -510,6 +535,10 @@ static void ensureDeviceKey() {
   }
   g_level = prefs.getUChar("lvl", 5);
   g_checkinMin = prefs.getUShort("ci", CHECKIN_DEFAULT_MIN);
+  g_awake = prefs.getBool("aw", true);
+  g_lat = prefs.getFloat("lat", 49.11f);
+  g_lon = prefs.getFloat("lon", 9.74f);
+  g_planCount = prefs.getBytes("pl", g_plans, sizeof(g_plans)) / sizeof(Plan);
 }
 
 // Tage seit 1970 für ein Datum (ohne Zeitzonen-Bibliothek)
@@ -521,8 +550,94 @@ static int64_t daysFromCivil(int y, unsigned m, unsigned d) {
   const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
   return era * 146097 + (int64_t)doe - 719468;
 }
-static uint32_t nowEpoch() { return g_epochBase ? g_epochBase + (millis() - g_epochMillis) / 1000 : 0; }
-static void setEpoch(uint32_t t) { g_epochBase = t; g_epochMillis = millis(); }
+// Echte Zeit = Board-Uhr seit dem letzten Abgleich, korrigiert um die gemessene Gangabweichung.
+// Die Board-Uhr läuft im Tiefschlaf weiter, geht aber etwas falsch; bei jedem Kontakt wird nachgemessen.
+static int64_t boardTime() { struct timeval tv; gettimeofday(&tv, nullptr); return tv.tv_sec; }
+static uint32_t nowEpoch() {
+  if (!rtc_syncReal) return 0;
+  return (uint32_t)(rtc_syncReal + (int64_t)((boardTime() - rtc_syncReal) * (1.0 + rtc_drift)));
+}
+static void setEpoch(uint32_t t) {
+  if (rtc_syncReal) {
+    int64_t boardElapsed = boardTime() - rtc_syncReal;
+    int64_t realElapsed = (int64_t)t - rtc_syncReal;
+    if (boardElapsed > 600) {  // erst über längere Zeit sinnvoll messbar
+      double d = (double)(realElapsed - boardElapsed) / (double)boardElapsed;
+      if (d > 0.1) d = 0.1;
+      if (d < -0.1) d = -0.1;
+      rtc_drift = rtc_driftKnown ? 0.5 * rtc_drift + 0.5 * d : d;
+      rtc_driftKnown = true;
+      int64_t err = (int64_t)nowEpoch() - (int64_t)t;
+      SerialMon.printf("Uhr-Abgleich: Abweichung %+lld s, Gang der Board-Uhr %+.2f %%\n", (long long)err, rtc_drift * 100);
+    }
+  }
+  struct timeval tv = {(time_t)t, 0};
+  settimeofday(&tv, nullptr);
+  rtc_syncReal = t;
+}
+
+// ---------------------------------------------------------------------------
+// Zeitpläne: Uhrzeit oder Sonnenuntergang ± Versatz, an gewählten Wochentagen
+// ---------------------------------------------------------------------------
+// Sonnenuntergang in Minuten UTC (Almanac-Verfahren, ca. 1–2 min genau) – identisch zur Testseite
+static float sunsetUtcMin(int y, int m0, int d, float lat, float lon) {
+  const double rad = M_PI / 180.0;
+  int N = (int)(daysFromCivil(y, m0 + 1, d) - daysFromCivil(y, 1, 1)) + 1;
+  double lngHour = lon / 15.0, t = N + (18 - lngHour) / 24.0;
+  double M = 0.9856 * t - 3.289;
+  double L = fmod(M + 1.916 * sin(M * rad) + 0.020 * sin(2 * M * rad) + 282.634 + 720, 360);
+  double RA = fmod(atan(0.91764 * tan(L * rad)) / rad + 720, 360);
+  RA = (RA + floor(L / 90) * 90 - floor(RA / 90) * 90) / 15.0;
+  double sinDec = 0.39782 * sin(L * rad), cosDec = cos(asin(sinDec));
+  double cosH = (cos(90.833 * rad) - sinDec * sin(lat * rad)) / (cosDec * cos(lat * rad));
+  if (cosH < -1 || cosH > 1) return -1;
+  double H = acos(cosH) / rad / 15.0;
+  double UT = fmod(H + RA - 0.06571 * t - 6.622 - lngHour + 48, 24);
+  return (float)(UT * 60);
+}
+
+// Termin eines Plans an einem lokalen Kalendertag (0 = an diesem Tag nicht aktiv)
+static int64_t planTimeOnDay(const Plan &p, const struct tm &day) {
+  int isoDay = (day.tm_wday + 6) % 7;  // 0 = Montag
+  if (!(p.mask & (1 << isoDay))) return 0;
+  if (p.mode == 1) {
+    float ss = sunsetUtcMin(day.tm_year + 1900, day.tm_mon, day.tm_mday, g_lat, g_lon);
+    if (ss < 0) return 0;
+    return daysFromCivil(day.tm_year + 1900, day.tm_mon + 1, day.tm_mday) * 86400 + (int64_t)(ss * 60) + p.val * 60;
+  }
+  struct tm m = day;
+  m.tm_hour = p.val / 60; m.tm_min = p.val % 60; m.tm_sec = 0; m.tm_isdst = -1;
+  return (int64_t)mktime(&m);
+}
+
+// Nächster Termin nach 'after' (Sekunden); dur/idx werden gesetzt. 0 = keiner in den nächsten 8 Tagen.
+static int64_t nextPlan(int64_t after, uint8_t *dur) {
+  int64_t best = 0;
+  for (int k = -1; k <= 8; k++) {
+    time_t dayT = (time_t)(after + (int64_t)k * 86400);
+    struct tm day;
+    localtime_r(&dayT, &day);
+    for (int i = 0; i < g_planCount; i++) {
+      int64_t t = planTimeOnDay(g_plans[i], day);
+      if (t > after && (!best || t < best)) { best = t; if (dur) *dur = g_plans[i].dur; }
+    }
+  }
+  return best;
+}
+
+// Fälliger Termin (erreicht, noch nicht ausgeführt, höchstens 5 min verpasst)?
+static int64_t duePlan(int64_t now, uint8_t *dur) {
+  if (!rtc_lastPlan) {  // nach Kaltstart nichts nachholen, erst ab jetzt planen
+    rtc_lastPlan = now;
+    return 0;
+  }
+  int64_t from = now - 300 > rtc_lastPlan ? now - 300 : rtc_lastPlan;
+  int64_t t = nextPlan(from, dur);
+  if (t && t <= now + 1) return t;
+  return 0;
+}
+
+static void runPlan(int64_t t, uint8_t dur);
 
 static bool syncTimeFromNetwork() {
   int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
@@ -592,6 +707,8 @@ static int cloudCheckin() {
     o["ok"] = g_done[i].ok;
     o["s"] = g_done[i].s;
     o["l"] = g_done[i].l;
+    if (g_done[i].plan) o["p"] = true;
+    if (g_done[i].t) o["t"] = g_done[i].t;
   }
   String body;
   serializeJson(req, body);
@@ -659,7 +776,31 @@ static int cloudCheckin() {
   uint16_t ci = res["ci"] | g_checkinMin;
   if (lvl != g_level) { g_level = lvl; prefs.putUChar("lvl", lvl); }
   if (ci != g_checkinMin && ci >= 1 && ci <= 1440) { g_checkinMin = ci; prefs.putUShort("ci", ci); }
-  SerialMon.printf("Einstellungen: Streuweite Stufe %u (Motor %u %%), Check-in alle %u min\n", g_level, levelToPct(g_level), g_checkinMin);
+  bool aw = (res["aw"] | 1) != 0;
+  if (aw != g_awake) { g_awake = aw; prefs.putBool("aw", aw); }
+  float lat = res["lat"] | g_lat, lon = res["lon"] | g_lon;
+  if (lat != g_lat || lon != g_lon) { g_lat = lat; g_lon = lon; prefs.putFloat("lat", lat); prefs.putFloat("lon", lon); }
+  Plan np[6];
+  int nc = 0;
+  for (JsonArray a : res["pl"].as<JsonArray>()) {
+    if (nc >= 6 || a.size() < 4) break;
+    np[nc++] = {(uint8_t)(a[0] | 0), (uint8_t)(a[1] | 0), (int16_t)(a[2] | 0), (uint8_t)(a[3] | 10)};
+  }
+  if (nc != g_planCount || memcmp(np, g_plans, sizeof(Plan) * nc) != 0) {
+    memcpy(g_plans, np, sizeof(Plan) * nc);
+    g_planCount = nc;
+    prefs.putBytes("pl", g_plans, sizeof(Plan) * nc);
+  }
+  SerialMon.printf("Einstellungen: Stufe %u (Motor %u %%), Kontakt alle %u min, %s, %d Zeitplan/-plaene\n", g_level,
+                   levelToPct(g_level), g_checkinMin, g_awake ? "Testbetrieb (wach)" : "Tiefschlaf", g_planCount);
+  uint8_t nd = 0;
+  int64_t nxt = nextPlan(nowEpoch(), &nd);
+  if (nxt) {
+    time_t tt = (time_t)nxt;
+    struct tm lt;
+    localtime_r(&tt, &lt);
+    SerialMon.printf("Naechste geplante Streuung: %02d.%02d. %02d:%02d (%u s)\n", lt.tm_mday, lt.tm_mon + 1, lt.tm_hour, lt.tm_min, nd);
+  }
 
   const char *pair = res["pair"] | "";
   if (strlen(pair) == 6) {
@@ -676,7 +817,7 @@ static int cloudCheckin() {
     uint8_t l = c["l"] | g_level;
     if (!id.length() || sec == 0) continue;
     spread(sec, l);
-    if (g_doneCount < 6) g_done[g_doneCount++] = {id, true, sec, l};
+    addDone(id.c_str(), true, false, sec, l, nowEpoch());
     executed++;
   }
   if (!executed) SerialMon.println(F("Keine Befehle."));
@@ -691,6 +832,7 @@ static void runCheckin(bool forceLog) {
   // Nach dem Streuen gleich nochmal melden, damit die Testseite "erledigt" sofort zeigt
   for (int i = 0, more = r; i < 3 && more > 0; i++) more = cloudCheckin();
   g_lastCheckin = millis();
+  if (nowEpoch()) rtc_nextCheckin = (int64_t)nowEpoch() + (r < 0 ? min<uint32_t>(g_checkinMin, 10) : g_checkinMin) * 60;
   g_ledMode = 2;
   g_netBusy = false;
   bool failLog = (r < 0) && (lastFailLog == 0 || millis() - lastFailLog > 600000UL);
@@ -756,8 +898,101 @@ static void buttonMotorTask(void *) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Zeitplan ausführen, Modem an/aus, Tiefschlaf
+// ---------------------------------------------------------------------------
+static void runPlan(int64_t t, uint8_t dur) {
+  // bis zur Sekunde warten (Wecker klingelt bewusst etwas früher)
+  while ((int64_t)nowEpoch() < t && (t - (int64_t)nowEpoch()) < 120) delay(200);
+  time_t tt = (time_t)t;
+  struct tm lt;
+  localtime_r(&tt, &lt);
+  SerialMon.printf("ZEITPLAN %02d:%02d:%02d -> ", lt.tm_hour, lt.tm_min, lt.tm_sec);
+  spread(dur, g_level);
+  rtc_lastPlan = t;
+  addDone("plan", true, true, dur, g_level, (uint32_t)t);
+  g_planLogPending = true;
+}
+
+// Modem nach dem Tiefschlaf einschalten und anmelden (Einstellungen bleiben im Modem gespeichert)
+static bool quickNetwork() {
+  SerialMon.println(F("Modem einschalten..."));
+  if (!modemPowerOn()) {
+    SerialMon.println(F("FEHLER: Modem antwortet nicht."));
+    return false;
+  }
+  modem.init();
+  int sim = (int)modem.getSimStatus();
+  for (int i = 0; i < 3 && sim != 1; i++) {
+    printAt("+CFUN=1", 10000);
+    delay(5000);
+    sim = (int)modem.getSimStatus();
+  }
+  if (sim != 1) {
+    SerialMon.println(F("FEHLER: SIM nicht bereit."));
+    return false;
+  }
+  uint32_t t0 = millis();
+  if (waitForRegistration(90000UL)) {
+    g_rat = "LTE-M";
+    SerialMon.printf("Im Netz nach %lu s\n", (unsigned long)((millis() - t0) / 1000));
+    return true;
+  }
+  SerialMon.println(F("Anmeldung dauert - setze Funk neu..."));
+  configureRadio(38, 1);
+  bool ok = waitForRegistration(180000UL);
+  if (ok) g_rat = "LTE-M";
+  return ok;
+}
+
+static void modemOff() {
+  SerialMon.println(F("Modem aus."));
+  modem.sendAT("+CPOWD=1");
+  modem.waitResponse(10000L, "NORMAL POWER DOWN");
+}
+
+static void goToSleep() {
+  int64_t now = nowEpoch();
+  uint8_t dur = 0;
+  int64_t plan = now ? nextPlan(now, &dur) : 0;
+  int64_t target = rtc_nextCheckin;
+  if (!now || !target || target <= now) target = now + (int64_t)g_checkinMin * 60;
+  bool forPlan = plan && plan < target;
+  if (forPlan) target = plan;
+  int64_t wait = target - now;
+  if (!now) wait = (int64_t)g_checkinMin * 60;
+  // Weckzeit in Board-Sekunden; für Zeitpläne 5 s früher, damit pünktlich gestreut wird
+  double boardSec = (double)wait / (1.0 + rtc_drift) - (forPlan ? 5 : 0);
+  if (boardSec < 2) boardSec = 2;
+  time_t tt = (time_t)target;
+  struct tm lt;
+  localtime_r(&tt, &lt);
+  SerialMon.printf("TIEFSCHLAF fuer %.0f s bis %02d:%02d:%02d (%s). BOOT-Taste weckt.\n", boardSec, lt.tm_hour, lt.tm_min, lt.tm_sec,
+                   forPlan ? "Zeitplan" : "Kontakt");
+  Serial.flush();
+  delay(50);
+
+  // Motor sicher aus und im Schlaf festhalten, Modem-Taste nicht betätigt halten
+  ledcDetachPin(PIN_MOTOR);
+  pinMode(PIN_MOTOR, OUTPUT);
+  digitalWrite(PIN_MOTOR, LOW);
+  gpio_hold_en((gpio_num_t)PIN_MOTOR);
+  digitalWrite(PIN_MODEM_PWR, LOW);
+  gpio_hold_en((gpio_num_t)PIN_MODEM_PWR);
+  digitalWrite(PIN_LED, LOW);
+  gpio_deep_sleep_hold_en();
+
+  esp_sleep_enable_timer_wakeup((uint64_t)(boardSec * 1000000.0));
+  rtc_gpio_pullup_en((gpio_num_t)PIN_BOOT);
+  esp_sleep_enable_ext0_wakeup((gpio_num_t)PIN_BOOT, 0);
+  esp_deep_sleep_start();
+}
+
 void setup() {
-  // Motor zuerst sicher aus
+  // Gehaltene Pins aus dem Tiefschlaf freigeben, Motor zuerst sicher aus
+  gpio_hold_dis((gpio_num_t)PIN_MOTOR);
+  gpio_hold_dis((gpio_num_t)PIN_MODEM_PWR);
+  gpio_deep_sleep_hold_dis();
   pinMode(PIN_MOTOR, OUTPUT);
   digitalWrite(PIN_MOTOR, LOW);
   ledcSetup(PWM_CHANNEL, PWM_FREQ_HZ, PWM_RES_BITS);
@@ -766,29 +1001,65 @@ void setup() {
 
   pinMode(PIN_MODEM_PWR, OUTPUT);
   digitalWrite(PIN_MODEM_PWR, LOW);
+  rtc_gpio_deinit((gpio_num_t)PIN_BOOT);
   pinMode(PIN_BOOT, INPUT_PULLUP);
   analogSetAttenuation(ADC_11db);
+  setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1);  // deutsche Zeit mit Sommerzeit
+  tzset();
+
+  esp_sleep_wakeup_cause_t wake = esp_sleep_get_wakeup_cause();
+  bool fromSleep = (wake == ESP_SLEEP_WAKEUP_TIMER || wake == ESP_SLEEP_WAKEUP_EXT0);
 
   Serial.begin(115200);
   Log.begin();
   xTaskCreate(ledTask, "led", 2048, nullptr, 1, nullptr);
-  delay(1500);
-  Log.fsOk = LittleFS.begin(true);  // beim ersten Start wird der Speicher formatiert
+  if (!fromSleep) delay(1500);
+  Log.fsOk = LittleFS.begin(true);
   char topic[40];
   snprintf(topic, sizeof(topic), "kirrautomat-%012llx", (unsigned long long)ESP.getEfuseMac());
   g_topic = topic;
+  ensureDeviceKey();
 
+  if (fromSleep) {
+    // ---- Aufwachen aus dem Tiefschlaf ----
+    rtc_wakes++;
+    uint32_t now = nowEpoch();
+    time_t tt = (time_t)now;
+    struct tm lt;
+    localtime_r(&tt, &lt);
+    SerialMon.printf("\n--- Aufgewacht (%s) %02d:%02d:%02d, %s ---\n", wake == ESP_SLEEP_WAKEUP_EXT0 ? "BOOT-Taste" : "Wecker",
+                     lt.tm_hour, lt.tm_min, lt.tm_sec, FW_VERSION);
+    xTaskCreate(buttonMotorTask, "taste", 4096, nullptr, 2, nullptr);
+    uint8_t dur = 0;
+    int64_t due = duePlan((int64_t)now + 6, &dur);  // Wecker klingelt bis zu 5 s vor dem Termin
+    if (due) runPlan(due, dur);
+    bool checkinDue = wake == ESP_SLEEP_WAKEUP_EXT0 || !rtc_nextCheckin || (int64_t)nowEpoch() >= rtc_nextCheckin - 10;
+    if (checkinDue) {
+      g_netBusy = true;
+      g_ledMode = 1;
+      bool net = quickNetwork();
+      g_netBusy = false;
+      if (net) runCheckin(g_planLogPending);
+      else rtc_nextCheckin = (int64_t)nowEpoch() + 10 * 60;  // in 10 min erneut versuchen
+      g_planLogPending = false;
+      if (!g_awake) modemOff();
+    }
+    if (!g_awake) goToSleep();
+    SerialMon.println(F("Testbetrieb: bleibe wach."));
+    printHelp();
+    return;
+  }
+
+  // ---- Kaltstart (Einschalten, RST, Akku eingelegt) ----
   SerialMon.println(F("\n========================================"));
   SerialMon.printf("Kirrautomat %s\n", FW_VERSION);
   SerialMon.println(F("Board: LilyGO T-SIM7000G"));
   SerialMon.printf("Neustart-Grund: %s\n", resetReason());
   SerialMon.printf("Protokoll-Speicher: %s\n", Log.fsOk ? "OK" : "FEHLER");
   SerialMon.printf(">>> Handy-Protokoll: https://ntfy.sh/%s\n", g_topic.c_str());
-  ensureDeviceKey();
   SerialMon.printf("Geraete-ID: %s | Server: %s\n", g_devId.c_str(), CLOUD_HOST);
   SerialMon.println(F("========================================"));
   printStatus();
-
 
   xTaskCreate(buttonMotorTask, "taste", 4096, nullptr, 2, nullptr);
 
@@ -798,11 +1069,16 @@ void setup() {
   sendRemoteLog("Kirrautomat: Start");  // immer, auch falls der Check-in danach scheitert
   g_netBusy = false;
   runCheckin(true);  // erster Check-in, Protokoll (mit Kopplungscode) geht ans Handy
+  if (!g_awake && nowEpoch()) {
+    modemOff();
+    goToSleep();
+  }
   printHelp();
 }
 
 void loop() {
   static uint32_t lastStatus = 0;
+  static uint32_t lastPlanCheck = 0;
 
   while (Serial.available()) {
     char c = (char)Serial.read();
@@ -827,9 +1103,26 @@ void loop() {
     runCheckin(true);
   }
 
+  // Zeitpläne auch im Testbetrieb
+  if (millis() - lastPlanCheck > 1000 && nowEpoch()) {
+    lastPlanCheck = millis();
+    uint8_t dur = 0;
+    int64_t due = duePlan(nowEpoch(), &dur);
+    if (due) {
+      runPlan(due, dur);
+      g_checkinNow = true;  // gleich melden
+    }
+  }
+
   if (g_checkinNow || millis() - g_lastCheckin > (uint32_t)g_checkinMin * 60000UL) {
+    bool logIt = g_planLogPending;
     g_checkinNow = false;
-    runCheckin(false);
+    g_planLogPending = false;
+    runCheckin(logIt);
+    if (!g_awake && nowEpoch()) {  // auf Tiefschlaf umgestellt
+      modemOff();
+      goToSleep();
+    }
   }
 
   if (millis() - lastStatus > 10000UL && g_ledMode != 3) {
