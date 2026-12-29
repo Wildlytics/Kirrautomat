@@ -126,7 +126,6 @@ function linkState(dev) {
 let app, auth, db, fns;
 try {
   const cfg = await (await fetch("/__/firebase/init.json")).json();
-  if (location.hostname.endsWith(".web.app") || location.hostname.endsWith(".firebaseapp.com")) cfg.authDomain = location.host;
   app = initializeApp(cfg);
   auth = getAuth(app);
   db = getFirestore(app);
