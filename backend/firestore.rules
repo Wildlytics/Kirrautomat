@@ -9,9 +9,13 @@ service cloud.firestore {
       return signedIn() && get(/databases/$(db)/documents/devices/$(id)).data.owner == request.auth.uid;
     }
     function validConfig(c) {
-      return c.keys().hasOnly(['level', 'checkinMin'])
+      return c.keys().hasOnly(['level', 'checkinMin', 'awake', 'lat', 'lon', 'schedules'])
         && c.level is int && c.level >= 1 && c.level <= 10
-        && c.checkinMin is int && c.checkinMin >= 1 && c.checkinMin <= 1440;
+        && c.checkinMin is int && c.checkinMin >= 1 && c.checkinMin <= 1440
+        && (!('awake' in c) || c.awake is bool)
+        && (!('lat' in c) || (c.lat is number && c.lat >= -90 && c.lat <= 90))
+        && (!('lon' in c) || (c.lon is number && c.lon >= -180 && c.lon <= 180))
+        && (!('schedules' in c) || (c.schedules is list && c.schedules.size() <= 6));
     }
 
     match /devices/{id} {

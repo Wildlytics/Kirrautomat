@@ -15,7 +15,24 @@ initializeApp();
 const db = getFirestore();
 setGlobalOptions({ region: "europe-west3", maxInstances: 5, memory: "256MiB" });
 
-const DEFAULT_CONFIG = { level: 5, checkinMin: 2 };
+const DEFAULT_CONFIG = { level: 5, checkinMin: 2, awake: true, lat: 49.11, lon: 9.74, schedules: [] };
+
+// Zeitpläne kompakt für den Automaten: [Wochentage-Bitmaske Mo=1..So=64, Art 0=Uhrzeit 1=Sonnenuntergang,
+// Minuten (Uhrzeit ab 0:00 bzw. Versatz zum Sonnenuntergang, negativ = vorher), Dauer s]
+function compactPlans(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const p of list.slice(0, 6)) {
+    if (!p || p.on === false) continue;
+    const days = Array.isArray(p.days) ? p.days.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6) : [];
+    const mask = days.reduce((m, d) => m | (1 << d), 0);
+    const mode = p.mode === "sunset" ? 1 : 0;
+    const val = mode ? Math.max(-240, Math.min(240, Math.round(p.offset || 0))) : Math.max(0, Math.min(1439, Math.round(p.min || 0)));
+    const dur = Math.max(1, Math.min(60, Math.round(p.durationS || 10)));
+    if (mask) out.push([mask, mode, val, dur]);
+  }
+  return out;
+}
 const CMD_MAX_AGE_MS = 24 * 3600 * 1000; // ältere wartende Befehle verfallen
 
 const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
@@ -96,13 +113,18 @@ exports.checkin = onRequest({ cors: false }, async (req, res) => {
     const ok = d.ok === true;
     const s = num(d.s, 0, 600);
     const l = num(d.l, 1, 10);
-    batch.set(devRef.collection("commands").doc(d.c), { status: ok ? "done" : "failed", doneAt: FieldValue.serverTimestamp() }, { merge: true });
-    batch.set(devRef.collection("events").doc(), { type: "spread", source: "befehl", cmd: d.c, ok, durationS: s, level: l, at: FieldValue.serverTimestamp() });
-    if (ok) lastSpread = { durationS: s, level: l };
+    const t = num(d.t, 1.7e9, 4e9); // Zeitpunkt laut Automat (Sekunden)
+    const at = t ? Timestamp.fromMillis(t * 1000) : FieldValue.serverTimestamp();
+    const plan = d.p === true;
+    if (!plan) {
+      batch.set(devRef.collection("commands").doc(d.c), { status: ok ? "done" : "failed", doneAt: FieldValue.serverTimestamp() }, { merge: true });
+    }
+    batch.set(devRef.collection("events").doc(), { type: "spread", source: plan ? "zeitplan" : "befehl", cmd: plan ? null : d.c, ok, durationS: s, level: l, at });
+    if (ok) lastSpread = { durationS: s, level: l, at };
   }
   const devUpdate = { status, lastSeen: FieldValue.serverTimestamp() };
   if (lastSpread) {
-    devUpdate.lastSpreadAt = FieldValue.serverTimestamp();
+    devUpdate.lastSpreadAt = lastSpread.at;
     devUpdate.lastSpreadDurationS = lastSpread.durationS;
     devUpdate.lastSpreadLevel = lastSpread.level;
   }
@@ -137,7 +159,10 @@ exports.checkin = onRequest({ cors: false }, async (req, res) => {
     return res.status(500).json({ err: "server", step: "speichern", detail: String(e.message || e).slice(0, 160) });
   }
 
-  res.json({ t: Math.floor(Date.now() / 1000), pair: owner ? null : pairCode, lvl: cfg.level, ci: cfg.checkinMin, cmds });
+  res.json({
+    t: Math.floor(Date.now() / 1000), pair: owner ? null : pairCode, lvl: cfg.level, ci: cfg.checkinMin,
+    aw: cfg.awake === false ? 0 : 1, lat: cfg.lat, lon: cfg.lon, pl: compactPlans(cfg.schedules), cmds,
+  });
 });
 
 // ---------------------------------------------------------------------------

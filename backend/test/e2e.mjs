@@ -86,7 +86,11 @@ await assertFails(getDoc(doc(theirs, "devices", ID)));
 await assertFails(getDoc(doc(anon, "devices", ID)));
 await assertFails(getDoc(doc(mine, "devicesPrivate", ID)));
 await assertSucceeds(getDocs(query(collection(mine, "devices"), where("owner", "==", me.uid))));
-await assertSucceeds(updateDoc(doc(mine, "devices", ID), { config: { level: 8, checkinMin: 2 }, kirrung: "Sägmühle", name: "Streuer Test" }));
+await assertSucceeds(updateDoc(doc(mine, "devices", ID), { config: { level: 8, checkinMin: 2, awake: false, lat: 49.1, lon: 9.7,
+  schedules: [{ on: true, days: [0, 2, 4], mode: "sunset", offset: -30, durationS: 12 }, { on: true, days: [5, 6], mode: "time", min: 1170, durationS: 8 }, { on: false, days: [1], mode: "time", min: 60, durationS: 5 }] },
+  kirrung: "Sägmühle", name: "Streuer Test" }));
+await assertFails(updateDoc(doc(mine, "devices", ID), { config: { level: 8, checkinMin: 2, schedules: [1, 2, 3, 4, 5, 6, 7] } }));
+await assertFails(updateDoc(doc(mine, "devices", ID), { config: { level: 8, checkinMin: 2, lat: 120 } }));
 await assertFails(updateDoc(doc(mine, "devices", ID), { config: { level: 11, checkinMin: 2 } }));
 await assertFails(updateDoc(doc(mine, "devices", ID), { owner: other.uid }));
 await assertFails(updateDoc(doc(mine, "devices", ID), { status: { bat: 9 } }));
@@ -101,15 +105,18 @@ ok("Regeln: nur Besitzer liest/ändert, Werte geprüft, Befehl angelegt");
 r = await checkin(K2);
 assert.equal(r.status, 200);
 assert.equal(r.body.lvl, 8); assert.equal(r.body.ci, 2);
+assert.equal(r.body.aw, 0);
+assert.deepEqual(r.body.pl, [[21, 1, -30, 12], [96, 0, 1170, 8]]);
+assert.equal(r.body.lat, 49.1);
 assert.equal(r.body.cmds.length, 1);
 assert.deepEqual(r.body.cmds[0], { c: cref.id, s: 10, l: 8 });
 assert.equal((await adb.doc(`devices/${ID}/commands/${cref.id}`).get()).data().status, "sent");
 r = await checkin(K2);
 assert.equal(r.body.cmds.length, 0);
-ok("Befehl abgeholt (einmalig), Stufe und Intervall übertragen");
+ok("Befehl abgeholt (einmalig), Stufe, Intervall, Zeitpläne und Standort übertragen");
 
 // 7. Erledigt melden
-r = await checkin(K2, { done: [{ c: cref.id, ok: true, s: 10, l: 8 }] });
+r = await checkin(K2, { done: [{ c: cref.id, ok: true, s: 10, l: 8 }, { c: "plan", p: true, ok: true, s: 12, l: 8, t: 1767038400 }] });
 assert.equal(r.status, 200);
 const dev = (await adb.doc(`devices/${ID}`).get()).data();
 assert.equal((await adb.doc(`devices/${ID}/commands/${cref.id}`).get()).data().status, "done");
@@ -117,10 +124,13 @@ assert.equal(dev.lastSpreadDurationS, 10);
 assert.equal(dev.status.bat, 4.05);
 assert.ok(dev.lastSeen && dev.lastSpreadAt);
 const evs = await adb.collection(`devices/${ID}/events`).get();
-assert.equal(evs.size, 1);
+assert.equal(evs.size, 2);
+const planEv = evs.docs.map((d) => d.data()).find((e) => e.source === "zeitplan");
+assert.equal(planEv.at.toMillis(), 1767038400 * 1000);
+assert.equal((await adb.doc(`devices/${ID}/commands/plan`).get()).exists, false);
 await assertSucceeds(getDocs(collection(mine, "devices", ID, "events")));
 await assertFails(getDocs(collection(theirs, "devices", ID, "events")));
-ok("Erledigt gemeldet: Status, letzte Streuung und Ereignis gespeichert");
+ok("Erledigt gemeldet: Befehl + Zeitplan-Streuung als Ereignisse, mit Zeitpunkt des Automaten");
 
 // 8. Freigeben -> neuer Schlüssel erlaubt, neuer Code
 c = await callable("releaseDevice", { id: ID }, other.token);
