@@ -287,6 +287,13 @@ static void networkTest() {
   SerialMon.printf("Modem: %s\n", modem.getModemInfo().c_str());
   printAt("+CGMR");
   int sim = (int)modem.getSimStatus();
+  // Modem kann vom letzten Lauf noch im Funk-aus-Modus stehen (CFUN=0) -> SIM wirkt "nicht bereit"
+  for (int i = 0; i < 3 && sim != 1; i++) {
+    SerialMon.println(F("SIM nicht bereit - schalte Funk ein (AT+CFUN=1) und pruefe erneut..."));
+    printAt("+CFUN=1", 10000);
+    delay(5000);
+    sim = (int)modem.getSimStatus();
+  }
   SerialMon.printf("SIM-Status: %d (1 = bereit)\n", sim);
   if (sim != 1) {
     SerialMon.println(F("FEHLER: SIM nicht bereit. Steckt die SIM richtig herum?"));
