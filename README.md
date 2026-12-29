@@ -49,3 +49,22 @@ Geheimnisse (Schlüssel, Passwörter) kommen nie in dieses Repo. Es ist öffentl
 - **Speicher:** Alles wird zusätzlich im Flash des Boards abgelegt, auch über Neustarts und
   Unterspannung hinweg. Am PC `d` tippen zum Auslesen, `x` zum Löschen.
 - Beim Start steht der Neustart-Grund im Protokoll (z. B. Unterspannung durch den Motor).
+
+## Cloud (Firebase-Projekt `kirrautomat`, Region Frankfurt)
+
+| Teil | Ort |
+|---|---|
+| Check-in des Automaten | `https://europe-west3-kirrautomat.cloudfunctions.net/checkin` (HTTPS, eigener Geräteschlüssel) |
+| Testseite | `https://kirrautomat.web.app` (Google-Anmeldung, nur eigene Automaten) |
+| Daten | Firestore: `devices/{id}` mit `commands` und `events`; `devicesPrivate` ist von außen gesperrt |
+
+- **Koppeln:** Beim ersten Kontakt erzeugt der Automat einen eigenen Schlüssel (bleibt im Board) und bekommt
+  einen 6-stelligen Kopplungscode. Der steht im Protokoll (USB und Handy). Auf der Testseite
+  „Automat hinzufügen“ → Code eingeben.
+- **Neu geflasht und Speicher gelöscht?** Auf der Testseite „Automat entfernen“, dann neu koppeln.
+- **Streuweite:** Stufe 1–10 = Motor 50–100 % (ermittelt im Drehzahltest), jeder Start mit 0,3 s Anlauf auf 100 %.
+- **Bereitstellen:** automatisch bei jeder Änderung in `backend/` (`.github/workflows/backend.yml`),
+  vorher laufen Ende-zu-Ende-Tests gegen die Firebase-Emulatoren. Zugang ohne Schlüsseldatei über
+  Workload Identity Federation (einmalig eingerichtet mit `backend/setup-gcp.sh` in der Cloud Shell).
+- **Zertifikate:** Die Firmware prüft das Server-Zertifikat gegen die Stammzertifikate von Google Trust
+  Services; `firmware/include/roots.h` wird beim Bauen aus `https://pki.goog/roots.pem` erzeugt.
