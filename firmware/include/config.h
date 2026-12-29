@@ -5,7 +5,7 @@
 // Board: LilyGO T-SIM7000G (ESP32-WROVER-B), Pins laut LilyGO-Wiki
 // ---------------------------------------------------------------------------
 
-#define FW_VERSION "0.1.9-drehzahltest"
+#define FW_VERSION "0.2.0-cloud"
 
 // Modem SIM7000G
 #define UART_BAUD      115200
@@ -58,7 +58,7 @@
 #define LOG_MAX_BYTES 65536       // Flash-Protokoll: 2 Dateien à 64 KB
 #define SEND_PIECE 1000          // Bytes je Sendebefehl ans Modem
 #define FULL_MS 10000            // Motortest: Dauer Vollgas zum Nachmessen
-#define AUTO_MOTOR_RUNS 3        // Messmodus: so oft geht der Ausgang von selbst an (0 = aus)
+#define AUTO_MOTOR_RUNS 0        // Messmodus aus
 #define AUTO_FIRST_MS 30000UL    // erster automatischer Test 30 s nach dem Start
 #define AUTO_EVERY_MS 30000UL    // Pause zwischen den Messphasen
 #define HOLD_MS 60000UL          // Messphase: Ausgang 60 s fest an
@@ -67,3 +67,11 @@
 #define SWEEP_STEP_MS 3000UL      // Dauer je Stufe
 #define SWEEP_PAUSE_MS 1500UL     // Stillstand zwischen den Stufen
 #define SWEEP_TOTAL_MS (((100 - SWEEP_FROM) / SWEEP_INC + 1) * (KICK_MS + SWEEP_STEP_MS + SWEEP_PAUSE_MS))
+
+// --- Cloud (Firebase, Projekt kirrautomat) ---
+#define CLOUD_HOST "europe-west3-kirrautomat.cloudfunctions.net"
+#define CLOUD_PATH "/checkin"
+#define CHECKIN_DEFAULT_MIN 5     // bis der Server etwas anderes sagt
+#define SPREAD_MAX_S 60           // längste Streudauer pro Befehl
+#define LEVEL_MIN_PCT 50          // Streuweite Stufe 1 (Test: ab 50 % läuft der Motor sauber)
+#define LEVEL_MAX_PCT 100         // Streuweite Stufe 10

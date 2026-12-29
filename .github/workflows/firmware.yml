@@ -43,6 +43,11 @@ jobs:
       - name: PlatformIO installieren
         run: pip install platformio
 
+      - name: Stammzertifikate holen (Google Trust Services)
+        run: |
+          curl -sSfL https://pki.goog/roots.pem -o /tmp/roots.pem
+          python3 firmware/tools/make_roots.py /tmp/roots.pem firmware/include/roots.h
+
       - name: Firmware bauen
         run: pio run -d firmware -e t-sim7000g
 

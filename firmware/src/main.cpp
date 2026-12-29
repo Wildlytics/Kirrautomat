@@ -8,6 +8,10 @@
 #include <ArduinoHttpClient.h>
 #include <LittleFS.h>
 #include <esp_system.h>
+#include <Preferences.h>
+#include <ArduinoJson.h>
+#include <ESP_SSLClient.h>
+#include "roots.h"  // wird beim Bauen aus pki.goog erzeugt (Google Trust Services)
 
 // ---------------------------------------------------------------------------
 // Protokoll: jede Ausgabe geht an USB, in den Flash-Speicher (bleibt auch
@@ -89,9 +93,7 @@ static String g_topic;                    // ntfy-Thema, aus der Chip-Nummer geb
 static volatile uint8_t g_ledMode = 1;    // 1 schnell = Netz arbeitet, 2 langsam = bereit, 3 flackern = Motor
 static volatile bool g_netBusy = false;
 static volatile bool g_motorRequest = false;
-static volatile bool g_holdRequest = false;
 static volatile bool g_networkRequest = false;
-static volatile bool g_motorLogPending = false;
 
 static void ledTask(void *) {
   pinMode(PIN_LED, OUTPUT);
@@ -274,36 +276,6 @@ static bool dataConnect() {
 
 static void dataDisconnect() { atStep("+CIPSHUT", 65000, false); }
 
-static void dataTest() {
-  if (!dataConnect()) {
-    SerialMon.println(F("FEHLER: keine Datenverbindung (siehe letzten AT-Schritt oben)."));
-    dataDisconnect();
-    return;
-  }
-  SerialMon.printf("OK: Datenverbindung, IP %s\n", modem.localIP().toString().c_str());
-
-  int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
-  float tz = 0;
-  if (modem.getNetworkTime(&y, &mo, &d, &h, &mi, &s, &tz)) {
-    SerialMon.printf("Netzzeit: %02d.%02d.%04d %02d:%02d:%02d (Zeitzone %+.2f h)\n", d, mo, y, h, mi, s, tz);
-  }
-
-  HttpClient http(gsmClient, TEST_HOST, 80);
-  uint32_t th = millis();
-  int err = http.get(TEST_PATH);
-  if (err == 0) {
-    int status = http.responseStatusCode();
-    http.skipResponseHeaders();
-    String body = http.responseBody();
-    SerialMon.printf("OK: Abruf von %s – Status %d, %u Zeichen, %lu ms\n", TEST_HOST, status,
-                     (unsigned)body.length(), (unsigned long)(millis() - th));
-  } else {
-    SerialMon.printf("FEHLER: Abruf fehlgeschlagen (Code %d)\n", err);
-  }
-  http.stop();
-  dataDisconnect();
-}
-
 static void networkTest() {
   SerialMon.println(F("\n=== Netztest ==="));
   if (!modemPowerOn()) {
@@ -328,6 +300,7 @@ static void networkTest() {
   uint32_t t0 = millis();
   bool ok = waitForRegistration(LTE_WAIT_MS);
   const char *rat = "LTE-M";
+  extern String g_rat;
 
   if (!ok) {
     // Welche Netze sieht das Modem überhaupt?
@@ -352,6 +325,7 @@ static void networkTest() {
 
   SerialMon.println();
   if (ok) {
+    g_rat = rat;
     SerialMon.printf("OK: angemeldet über %s nach %lu s\n", rat, (unsigned long)((millis() - t0) / 1000));
   } else {
     SerialMon.println(F("FEHLER: kein Netz."));
@@ -365,7 +339,6 @@ static void networkTest() {
     SerialMon.println(F("Tipp: SIM aktiv und Guthaben? Antenne am LTE-Anschluss? Board ans Fenster?"));
     return;
   }
-  dataTest();
   SerialMon.println(F("Netztest fertig."));
 }
 
@@ -490,54 +463,235 @@ static const char *resetReason() {
   }
 }
 
-static void printHelp() {
-  SerialMon.println(F("\nBedienung: BOOT-Taste kurz = Motortest (geht jederzeit) | BOOT 3 s halten = Netztest neu"));
-  SerialMon.println(F("Am PC tippen: 'm' Motortest | 'n' Netztest | 's' Status | 'd' gespeichertes Protokoll | 'x' Protokoll loeschen"));
-  SerialMon.println(F("LED: schnell blinken = Netz arbeitet | langsam blinken = bereit | flackern = Motor laeuft"));
-  SerialMon.printf("Handy-Protokoll: https://ntfy.sh/%s\n\n", g_topic.c_str());
+// ---------------------------------------------------------------------------
+// Cloud: verschlüsselter Check-in bei Firebase
+// ---------------------------------------------------------------------------
+String g_rat = "?";
+static Preferences prefs;
+static String g_devId, g_devKey;
+static uint8_t g_level = 5;                 // Streuweite 1..10 (vom Server)
+static uint16_t g_checkinMin = CHECKIN_DEFAULT_MIN;
+static uint32_t g_lastCheckin = 0;
+static volatile bool g_checkinNow = false;
+static bool g_firstCheckin = true;
+static uint32_t g_epochBase = 0, g_epochMillis = 0;
+static String g_lastPair;
+struct DoneCmd { String c; bool ok; uint16_t s; uint8_t l; };
+static DoneCmd g_done[6];
+static int g_doneCount = 0;
+static ESP_SSLClient ssl;
+
+static uint8_t levelToPct(uint8_t lvl) {
+  if (lvl < 1) lvl = 1;
+  if (lvl > 10) lvl = 10;
+  return LEVEL_MIN_PCT + (uint16_t)(lvl - 1) * (LEVEL_MAX_PCT - LEVEL_MIN_PCT) / 9;
 }
 
-// ---------------------------------------------------------------------------
-// Taste und Motor laufen in einem eigenen Task: Der Motortest geht damit
-// auch, während das Modem noch das Netz sucht.
-// ---------------------------------------------------------------------------
-// Messphase: Ausgang fest auf HIGH (ohne PWM), damit in Ruhe gemessen werden kann
-static void holdOutputForMeasuring() {
-  SerialMon.printf("\n=== AUSGANG GPIO%d AN fuer %lu s (fest, ohne PWM) - JETZT MESSEN ===\n", PIN_MOTOR,
-                   (unsigned long)(HOLD_MS / 1000));
-  SerialMon.printf("Soll: GPIO%d-GND ca. 3,3 V | TRIG-GND am XY-MOS ca. 3,3 V | OUT+/OUT- = Batteriespannung\n", PIN_MOTOR);
-  ledcDetachPin(PIN_MOTOR);
-  pinMode(PIN_MOTOR, OUTPUT);
-  digitalWrite(PIN_MOTOR, HIGH);
-  uint32_t t0 = millis();
-  while (millis() - t0 < HOLD_MS) {
-    vTaskDelay(pdMS_TO_TICKS(10000));
-    uint32_t left = (millis() - t0 < HOLD_MS) ? (HOLD_MS - (millis() - t0)) / 1000 : 0;
-    if (left > 0) SerialMon.printf("Ausgang AN - noch %lu s\n", (unsigned long)left);
+static void ensureDeviceKey() {
+  char id[13];
+  snprintf(id, sizeof(id), "%012llx", (unsigned long long)ESP.getEfuseMac());
+  g_devId = id;
+  prefs.begin("kirr", false);
+  g_devKey = prefs.getString("key", "");
+  if (g_devKey.length() != 64) {
+    uint8_t raw[32];
+    esp_fill_random(raw, sizeof(raw));
+    char hex[65];
+    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", raw[i]);
+    g_devKey = hex;
+    prefs.putString("key", g_devKey);
+    SerialMon.println(F("Neuer Geräteschlüssel erzeugt und im Board gespeichert."));
   }
-  digitalWrite(PIN_MOTOR, LOW);
-  ledcAttachPin(PIN_MOTOR, PWM_CHANNEL);
+  g_level = prefs.getUChar("lvl", 5);
+  g_checkinMin = prefs.getUShort("ci", CHECKIN_DEFAULT_MIN);
+}
+
+// Tage seit 1970 für ein Datum (ohne Zeitzonen-Bibliothek)
+static int64_t daysFromCivil(int y, unsigned m, unsigned d) {
+  y -= m <= 2;
+  const int64_t era = (y >= 0 ? y : y - 399) / 400;
+  const unsigned yoe = (unsigned)(y - era * 400);
+  const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + (int64_t)doe - 719468;
+}
+static uint32_t nowEpoch() { return g_epochBase ? g_epochBase + (millis() - g_epochMillis) / 1000 : 0; }
+static void setEpoch(uint32_t t) { g_epochBase = t; g_epochMillis = millis(); }
+
+static bool syncTimeFromNetwork() {
+  int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
+  float tz = 0;
+  if (!modem.getNetworkTime(&y, &mo, &d, &h, &mi, &s, &tz) || y < 2025) return false;
+  int64_t t = daysFromCivil(y, mo, d) * 86400 + h * 3600 + mi * 60 + s - (int64_t)(tz * 3600);
+  setEpoch((uint32_t)t);
+  SerialMon.printf("Uhrzeit vom Netz: %02d.%02d.%04d %02d:%02d (UTC%+.1f)\n", d, mo, y, h, mi, tz);
+  return true;
+}
+
+static void spread(uint16_t seconds, uint8_t lvl) {
+  if (seconds < 1) seconds = 1;
+  if (seconds > SPREAD_MAX_S) seconds = SPREAD_MAX_S;
+  uint8_t pct = levelToPct(lvl);
+  SerialMon.printf("STREUEN: %u s, Stufe %u (Motor %u %%)\n", seconds, lvl, pct);
+  g_ledMode = 3;
+  motorSetPercent(100);
+  delay(KICK_MS);
+  motorSetPercent(pct);
+  delay((uint32_t)seconds * 1000UL - KICK_MS);
   motorStop();
-  SerialMon.printf("Ausgang AUS. Naechste Messphase in %lu s.\n", (unsigned long)(AUTO_EVERY_MS / 1000));
+  g_ledMode = g_netBusy ? 1 : 2;
+  SerialMon.println(F("Streuen fertig."));
 }
 
-// Drehzahltest für die Streuweite: jede Stufe aus dem Stillstand, wie später im Betrieb
-static void speedSweep() {
-  SerialMon.printf("\n=== Drehzahltest GPIO%d, PWM %d Hz: je Stufe %u ms Anlauf mit 100 %%, dann %u s Stufe, %u s Pause ===\n",
-                   PIN_MOTOR, PWM_FREQ_HZ, (unsigned)KICK_MS, (unsigned)(SWEEP_STEP_MS / 1000),
-                   (unsigned)(SWEEP_PAUSE_MS / 1000));
-  for (uint8_t pct = SWEEP_FROM; pct <= 100; pct += SWEEP_INC) {
-    SerialMon.printf("Stufe %3u %%\n", pct);
-    motorSetPercent(100);
-    delay(KICK_MS);
-    motorSetPercent(pct);
-    delay(SWEEP_STEP_MS);
-    motorStop();
-    delay(SWEEP_PAUSE_MS);
+// Ein Check-in: Status melden, Erledigtes melden, Befehle und Einstellungen holen.
+// Gibt die Zahl der ausgeführten Befehle zurück, -1 bei Fehler.
+static int cloudCheckin() {
+  SerialMon.println(F("\n=== Check-in beim Server ==="));
+  if (!modem.isNetworkConnected()) {
+    SerialMon.println(F("Nicht im Netz angemeldet, warte bis 2 min..."));
+    if (!waitForRegistration(120000UL)) {
+      SerialMon.println(F("FEHLER: kein Netz."));
+      return -1;
+    }
   }
-  SerialMon.printf("Drehzahltest fertig. Naechster in %lu s.\n", (unsigned long)(AUTO_EVERY_MS / 1000));
+  if (!nowEpoch() && !syncTimeFromNetwork()) {
+    SerialMon.println(F("FEHLER: Uhrzeit unbekannt (Netz liefert keine Zeit) - ohne Uhrzeit keine sichere Verbindung."));
+    return -1;
+  }
+  if (!dataConnect()) {
+    SerialMon.println(F("FEHLER: keine Datenverbindung."));
+    dataDisconnect();
+    return -1;
+  }
+
+  JsonDocument req;
+  req["id"] = g_devId;
+  req["key"] = g_devKey;
+  req["fw"] = FW_VERSION;
+  float bat = readMilliVolts(PIN_BAT_ADC) * BAT_DIVIDER / 1000.0f;
+  req["bat"] = roundf(bat * 100) / 100;
+#if MOTOR_SENSOR_INSTALLED
+  req["mbat"] = roundf(motorBatteryVolts() * 10) / 10;
+#endif
+  int sig = modem.getSignalQuality();
+  if (sig >= 0 && sig <= 31) req["sig"] = sig;
+  req["rat"] = g_rat;
+  req["op"] = modem.getOperator();
+  if (g_firstCheckin) req["rst"] = resetReason();
+  req["up"] = millis() / 1000;
+  JsonArray done = req["done"].to<JsonArray>();
+  for (int i = 0; i < g_doneCount; i++) {
+    JsonObject o = done.add<JsonObject>();
+    o["c"] = g_done[i].c;
+    o["ok"] = g_done[i].ok;
+    o["s"] = g_done[i].s;
+    o["l"] = g_done[i].l;
+  }
+  String body;
+  serializeJson(req, body);
+
+  ssl.setX509Time(nowEpoch());
+  HttpClient http(ssl, CLOUD_HOST, 443);
+  http.setHttpResponseTimeout(30000);
+  uint32_t t0 = millis();
+  int status = -1;
+  String resp;
+  http.beginRequest();
+  int err = http.post(CLOUD_PATH);
+  if (err == 0) {
+    http.sendHeader("Content-Type", "application/json");
+    http.sendHeader("Content-Length", (int)body.length());
+    http.beginBody();
+    http.print(body);
+    http.endRequest();
+    status = http.responseStatusCode();
+    if (status > 0) {
+      http.skipResponseHeaders();
+      resp = http.responseBody();
+    }
+  } else {
+    SerialMon.printf("FEHLER: Verbindung zum Server (verschlüsselt) fehlgeschlagen, Code %d\n", err);
+  }
+  http.stop();
+  dataDisconnect();
+  SerialMon.printf("Server-Antwort: Status %d nach %lu ms\n", status, (unsigned long)(millis() - t0));
+  g_firstCheckin = false;
+
+  if (status == 403) {
+    SerialMon.println(F("FEHLER: Schlüssel passt nicht. Auf der Testseite 'Automat entfernen' und neu koppeln."));
+    return -1;
+  }
+  if (status != 200) return -1;
+  g_doneCount = 0;  // Server hat das Erledigte übernommen
+
+  JsonDocument res;
+  if (deserializeJson(res, resp)) {
+    SerialMon.println(F("FEHLER: Antwort nicht lesbar."));
+    return -1;
+  }
+  if (res["t"].is<uint32_t>()) setEpoch(res["t"].as<uint32_t>());
+  uint8_t lvl = res["lvl"] | g_level;
+  uint16_t ci = res["ci"] | g_checkinMin;
+  if (lvl != g_level) { g_level = lvl; prefs.putUChar("lvl", lvl); }
+  if (ci != g_checkinMin && ci >= 1 && ci <= 1440) { g_checkinMin = ci; prefs.putUShort("ci", ci); }
+  SerialMon.printf("Einstellungen: Streuweite Stufe %u (Motor %u %%), Check-in alle %u min\n", g_level, levelToPct(g_level), g_checkinMin);
+
+  const char *pair = res["pair"] | "";
+  if (strlen(pair) == 6) {
+    SerialMon.printf(">>> KOPPLUNGSCODE: %s  (Testseite -> Automat hinzufügen)\n", pair);
+    g_lastPair = pair;
+  } else {
+    g_lastPair = "";
+  }
+
+  int executed = 0;
+  for (JsonObject c : res["cmds"].as<JsonArray>()) {
+    String id = c["c"] | "";
+    uint16_t sec = c["s"] | 0;
+    uint8_t l = c["l"] | g_level;
+    if (!id.length() || sec == 0) continue;
+    spread(sec, l);
+    if (g_doneCount < 6) g_done[g_doneCount++] = {id, true, sec, l};
+    executed++;
+  }
+  if (!executed) SerialMon.println(F("Keine Befehle."));
+  return executed;
 }
 
+static void runCheckin(bool forceLog) {
+  static uint32_t lastFailLog = 0;
+  g_netBusy = true;
+  g_ledMode = 1;
+  int r = cloudCheckin();
+  // Nach dem Streuen gleich nochmal melden, damit die Testseite "erledigt" sofort zeigt
+  for (int i = 0, more = r; i < 3 && more > 0; i++) more = cloudCheckin();
+  g_lastCheckin = millis();
+  g_ledMode = 2;
+  g_netBusy = false;
+  bool failLog = (r < 0) && (lastFailLog == 0 || millis() - lastFailLog > 3600000UL);
+  if (failLog) lastFailLog = millis();
+  if (forceLog || r > 0 || failLog || g_lastPair.length()) {
+    g_netBusy = true;
+    sendRemoteLog(r < 0 ? "Kirrautomat: Check-in FEHLER" : "Kirrautomat: Check-in");
+    g_netBusy = false;
+  } else {
+    Log.lock();  // nichts Besonderes: Handy-Puffer leeren, steht ja im Speicher
+    Log.remoteBuf = "";
+    Log.truncated = false;
+    Log.unlock();
+  }
+}
+
+static void printHelp() {
+  SerialMon.println(F("\nBedienung: BOOT-Taste kurz = Check-in jetzt | BOOT 3 s halten = Netztest neu"));
+  SerialMon.println(F("Am PC tippen: 'c' Check-in | 'm' Motortest | 'n' Netztest | 's' Status | 'd' Protokoll | 'x' Protokoll loeschen"));
+  SerialMon.println(F("LED: schnell blinken = Netz arbeitet | langsam blinken = bereit | flackern = Motor laeuft"));
+  SerialMon.printf("Geraete-ID %s | Handy-Protokoll: https://ntfy.sh/%s\n\n", g_devId.c_str(), g_topic.c_str());
+}
+
+// ---------------------------------------------------------------------------
+// Taste und Motortest laufen in einem eigenen Task
+// ---------------------------------------------------------------------------
 static bool buttonPressedClean() {
   for (int i = 0; i < 10; i++) {
     if (digitalRead(PIN_BOOT) != LOW) return false;
@@ -549,16 +703,7 @@ static bool buttonPressedClean() {
 static void buttonMotorTask(void *) {
   bool armed = false;
   uint32_t lockUntil = 0;
-  int autoLeft = AUTO_MOTOR_RUNS;
-  uint32_t nextAuto = AUTO_FIRST_MS;
   for (;;) {
-    // Messmodus: Motortest startet von selbst, ganz ohne Taste
-    if (autoLeft > 0 && millis() > nextAuto && !g_motorRequest && !g_holdRequest) {
-      autoLeft--;
-      SerialMon.printf("Automatischer Drehzahltest (danach noch %d)\n", autoLeft);
-      g_holdRequest = true;
-      nextAuto = millis() + SWEEP_TOTAL_MS + AUTO_EVERY_MS;
-    }
     if (digitalRead(PIN_BOOT) == HIGH) armed = true;
     if (armed && millis() > lockUntil && buttonPressedClean()) {
       armed = false;
@@ -570,39 +715,20 @@ static void buttonMotorTask(void *) {
         SerialMon.println(F("BOOT-Taste 3 s gehalten -> Netztest angefordert"));
         g_networkRequest = true;
       } else {
-        SerialMon.println(F("BOOT-Taste kurz gedrueckt -> Motortest"));
-        g_motorRequest = true;
+        SerialMon.println(F("BOOT-Taste kurz gedrueckt -> Check-in jetzt"));
+        g_checkinNow = true;
       }
       lockUntil = millis() + 2000;
-    }
-    if (g_holdRequest) {
-      g_holdRequest = false;
-      g_ledMode = 3;
-      speedSweep();
-      g_ledMode = g_netBusy ? 1 : 2;
-      g_motorLogPending = true;
     }
     if (g_motorRequest) {
       g_motorRequest = false;
       g_ledMode = 3;
       motorTest();
       g_ledMode = g_netBusy ? 1 : 2;
-      printStatus();
-      g_motorLogPending = true;
       lockUntil = millis() + 2000;
     }
     vTaskDelay(pdMS_TO_TICKS(20));
   }
-}
-
-static void runNetworkTest(const char *title) {
-  g_netBusy = true;
-  g_ledMode = 1;
-  networkTest();
-  printStatus();
-  sendRemoteLog(title);
-  g_netBusy = false;
-  g_ledMode = 2;
 }
 
 void setup() {
@@ -628,23 +754,28 @@ void setup() {
   g_topic = topic;
 
   SerialMon.println(F("\n========================================"));
-  SerialMon.printf("Kirrautomat Inbetriebnahme %s\n", FW_VERSION);
+  SerialMon.printf("Kirrautomat %s\n", FW_VERSION);
   SerialMon.println(F("Board: LilyGO T-SIM7000G"));
   SerialMon.printf("Neustart-Grund: %s\n", resetReason());
   SerialMon.printf("Protokoll-Speicher: %s\n", Log.fsOk ? "OK" : "FEHLER");
   SerialMon.printf(">>> Handy-Protokoll: https://ntfy.sh/%s\n", g_topic.c_str());
+  ensureDeviceKey();
+  SerialMon.printf("Geraete-ID: %s | Server: %s\n", g_devId.c_str(), CLOUD_HOST);
   SerialMon.println(F("========================================"));
   printStatus();
 
-  // ab hier reagiert die BOOT-Taste – auch während des Netztests
-  xTaskCreate(buttonMotorTask, "taste", 4096, nullptr, 2, nullptr);
-  SerialMon.println(F("BOOT-Taste ist bereit (Motortest)."));
-  if (AUTO_MOTOR_RUNS > 0)
-    SerialMon.printf("TESTMODUS: %lu s nach dem Start Drehzahltest %u..100 %%, dann %lu s Pause (%d x)\n",
-                     (unsigned long)(AUTO_FIRST_MS / 1000), (unsigned)SWEEP_FROM,
-                     (unsigned long)(AUTO_EVERY_MS / 1000), AUTO_MOTOR_RUNS);
+  ssl.setClient(&gsmClient);
+  ssl.setCACert(ROOTS_PEM);
+  ssl.setBufferSizes(16384, 1024);
+  ssl.setDebugLevel(1);
 
-  runNetworkTest("Kirrautomat: Start und Netztest");
+  xTaskCreate(buttonMotorTask, "taste", 4096, nullptr, 2, nullptr);
+
+  g_netBusy = true;
+  g_ledMode = 1;
+  networkTest();
+  g_netBusy = false;
+  runCheckin(true);  // erster Check-in, Protokoll (mit Kopplungscode) geht ans Handy
   printHelp();
 }
 
@@ -653,7 +784,8 @@ void loop() {
 
   while (Serial.available()) {
     char c = (char)Serial.read();
-    if (c == 'm' || c == 'M') g_motorRequest = true;
+    if (c == 'c' || c == 'C') g_checkinNow = true;
+    else if (c == 'm' || c == 'M') g_motorRequest = true;
     else if (c == 'n' || c == 'N' || c == 'l' || c == 'L') g_networkRequest = true;
     else if (c == 's' || c == 'S') printStatus();
     else if (c == 'd' || c == 'D') dumpStoredLog();
@@ -666,17 +798,16 @@ void loop() {
 
   if (g_networkRequest) {
     g_networkRequest = false;
-    runNetworkTest("Kirrautomat: Netztest");
-  }
-
-  // Motortest fertig -> Ergebnis ans Handy (nicht während der Motor läuft)
-  if (g_motorLogPending && g_ledMode != 3) {
-    g_motorLogPending = false;
     g_netBusy = true;
     g_ledMode = 1;
-    sendRemoteLog("Kirrautomat: Motortest");
+    networkTest();
     g_netBusy = false;
-    g_ledMode = 2;
+    runCheckin(true);
+  }
+
+  if (g_checkinNow || millis() - g_lastCheckin > (uint32_t)g_checkinMin * 60000UL) {
+    g_checkinNow = false;
+    runCheckin(false);
   }
 
   if (millis() - lastStatus > 10000UL && g_ledMode != 3) {
