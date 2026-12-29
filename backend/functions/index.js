@@ -15,7 +15,7 @@ initializeApp();
 const db = getFirestore();
 setGlobalOptions({ region: "europe-west3", maxInstances: 5, memory: "256MiB" });
 
-const DEFAULT_CONFIG = { level: 5, checkinMin: 5 };
+const DEFAULT_CONFIG = { level: 5, checkinMin: 2 };
 const CMD_MAX_AGE_MS = 24 * 3600 * 1000; // ältere wartende Befehle verfallen
 
 const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");

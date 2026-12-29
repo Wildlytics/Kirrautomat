@@ -46,7 +46,7 @@ let r = await checkin(K1);
 assert.equal(r.status, 200);
 assert.match(r.body.pair, /^\d{6}$/);
 assert.deepEqual(r.body.cmds, []);
-assert.equal(r.body.lvl, 5); assert.equal(r.body.ci, 5);
+assert.equal(r.body.lvl, 5); assert.equal(r.body.ci, 2);
 assert.ok(Math.abs(r.body.t - Date.now() / 1000) < 60);
 ok("Erstkontakt liefert Kopplungscode " + r.body.pair);
 

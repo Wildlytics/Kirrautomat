@@ -112,7 +112,7 @@ function when(d) {
 function batPct(v) { if (v == null) return null; return Math.max(0, Math.min(100, Math.round((v - 3.3) / 0.9 * 100))); }
 function linkState(dev) {
   const seen = toDate(dev.lastSeen);
-  const ci = (dev.config && dev.config.checkinMin) || 5;
+  const ci = (dev.config && dev.config.checkinMin) || 2;
   if (!seen) return { color: "#777", text: "noch keine Meldung" };
   const lateMin = (Date.now() - seen.getTime()) / 60000;
   if (lateMin <= ci * 2 + 2) return { color: "#66BB6A", text: "verbunden · " + ago(seen) };
@@ -283,7 +283,7 @@ function cmdLabel(c) {
 function renderDetail(dev) {
   $title.textContent = dev.name || "Automat";
   const st = dev.status || {};
-  const cfg = { level: 5, checkinMin: 5, ...(dev.config || {}) };
+  const cfg = { level: 5, checkinMin: 2, ...(dev.config || {}) };
   const ls = linkState(dev);
   const seen = toDate(dev.lastSeen);
   const next = seen ? new Date(seen.getTime() + cfg.checkinMin * 60000) : null;

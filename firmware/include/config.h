@@ -5,7 +5,7 @@
 // Board: LilyGO T-SIM7000G (ESP32-WROVER-B), Pins laut LilyGO-Wiki
 // ---------------------------------------------------------------------------
 
-#define FW_VERSION "0.2.2-cloud"
+#define FW_VERSION "0.2.3-cloud"
 
 // Modem SIM7000G
 #define UART_BAUD      115200
@@ -71,7 +71,7 @@
 // --- Cloud (Firebase, Projekt kirrautomat) ---
 #define CLOUD_HOST "europe-west3-kirrautomat.cloudfunctions.net"
 #define CLOUD_PATH "/checkin"
-#define CHECKIN_DEFAULT_MIN 5     // bis der Server etwas anderes sagt
+#define CHECKIN_DEFAULT_MIN 2     // bis der Server etwas anderes sagt
 #define SPREAD_MAX_S 60           // längste Streudauer pro Befehl
 #define LEVEL_MIN_PCT 50          // Streuweite Stufe 1 (Test: ab 50 % läuft der Motor sauber)
 #define LEVEL_MAX_PCT 100         // Streuweite Stufe 10
