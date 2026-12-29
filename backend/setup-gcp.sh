@@ -91,9 +91,13 @@ gcloud iam workload-identity-pools providers describe github --location=global -
        --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository" \
        --attribute-condition="assertion.repository=='$REPO'" >/dev/null \
   || fail "Identity-Provider"
-gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" --role=roles/iam.workloadIdentityUser \
-  --member="principalSet://iam.googleapis.com/projects/$PNUM/locations/global/workloadIdentityPools/github/attribute.repository/$REPO" \
-  --quiet >/dev/null || fail "Freigabe fuer GitHub"
+for TRY in 1 2 3 4 5 6 7 8 9; do
+  gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" --role=roles/iam.workloadIdentityUser \
+    --member="principalSet://iam.googleapis.com/projects/$PNUM/locations/global/workloadIdentityPools/github/attribute.repository/$REPO" \
+    --quiet >/dev/null 2>&1 && break
+  [ "$TRY" = 9 ] && fail "Freigabe fuer GitHub"
+  echo "  ... Google verteilt die neuen Einstellungen noch, warte 20 s"; sleep 20
+done
 ok "GitHub-Repo $REPO darf deployen"
 
 echo
