@@ -1,0 +1,47 @@
+rules_version = '2';
+// Kirrautomat – Zugriffsregeln
+// Geräte melden sich nur über die Cloud Function (Admin-Zugriff, nicht von diesen Regeln betroffen).
+// Die Testseite sieht nur Automaten, die mit dem eigenen Google-Konto gekoppelt sind.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+    function ownsDevice(id) {
+      return signedIn() && get(/databases/$(db)/documents/devices/$(id)).data.owner == request.auth.uid;
+    }
+    function validConfig(c) {
+      return c.keys().hasOnly(['level', 'checkinMin'])
+        && c.level is int && c.level >= 1 && c.level <= 10
+        && c.checkinMin is int && c.checkinMin >= 1 && c.checkinMin <= 1440;
+    }
+
+    match /devices/{id} {
+      allow read: if signedIn() && resource.data.owner == request.auth.uid;
+      allow update: if signedIn() && resource.data.owner == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'kirrung', 'config'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 40
+        && request.resource.data.kirrung is string && request.resource.data.kirrung.size() <= 40
+        && validConfig(request.resource.data.config);
+
+      match /commands/{cmd} {
+        allow read: if ownsDevice(id);
+        allow create: if ownsDevice(id)
+          && request.resource.data.keys().hasOnly(['type', 'durationS', 'level', 'status', 'createdAt', 'createdBy'])
+          && request.resource.data.type == 'spread'
+          && request.resource.data.status == 'pending'
+          && request.resource.data.durationS is int
+          && request.resource.data.durationS >= 1 && request.resource.data.durationS <= 60
+          && request.resource.data.level is int
+          && request.resource.data.level >= 1 && request.resource.data.level <= 10
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time;
+        // wartenden Befehl zurückziehen
+        allow delete: if ownsDevice(id) && resource.data.status == 'pending';
+      }
+
+      match /events/{ev} {
+        allow read: if ownsDevice(id);
+      }
+    }
+    // devicesPrivate (Schlüssel-Prüfsumme, Kopplungscode): kein Zugriff von außen
+  }
+}

@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#23432a">
+<title>Kirrautomat – Boarlytics</title>
+<style>
+  :root { --bg:#1c1c1c; --card:#2d2d2d; --card2:#373737; --line:#3a3a3a; --head:#23432a; --btn:#2e7d32;
+          --green:#66BB6A; --yellow:#FFC107; --red:#ff7961; --text:#e0e0e0; --muted:#aaaaaa; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: Inter, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: var(--green); }
+  button, input, select { font-family: inherit; font-size: 15px; }
+  input[type=range] { accent-color: #4CAF50; width: 100%; margin: 0; height: 28px; }
+  select, input[type=text] { color-scheme: dark; }
+  .app { max-width: 480px; margin: 0 auto; min-height: 100vh; display: flex; flex-direction: column; }
+  header { background: var(--head); padding: 12px 14px; display: flex; align-items: center; gap: 10px; min-height: 68px;
+    position: sticky; top: 0; z-index: 2; }
+  .brand { font-size: 12px; color: #a5d6a7; letter-spacing: .06em; font-weight: 500; }
+  h1 { margin: 2px 0 0; font-size: 19px; font-weight: 600; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .iconbtn { width: 44px; height: 44px; border: none; border-radius: 12px; background: rgba(255,255,255,.08); color: #fff;
+    display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; }
+  main { flex: 1; padding: 16px 16px 48px; display: flex; flex-direction: column; gap: 14px; }
+  .card { background: var(--card); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .devcard { text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px;
+    color: var(--text); cursor: pointer; display: flex; flex-direction: column; gap: 8px; width: 100%; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .grow { flex: 1; min-width: 0; }
+  .name { font-size: 17px; font-weight: 600; color: #fff; }
+  .sub { font-size: 13px; color: var(--green); }
+  .muted { font-size: 13px; color: var(--muted); line-height: 1.5; }
+  .label { font-size: 13px; color: var(--muted); }
+  .h2 { font-size: 15px; font-weight: 600; color: #fff; margin: 0; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+  .chips { display: flex; gap: 14px; font-size: 13px; color: #d0d0d0; flex-wrap: wrap; }
+  .chip { display: flex; align-items: center; gap: 6px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .tile { background: var(--card2); border-radius: 12px; padding: 12px; }
+  .tile .k { font-size: 12px; color: var(--muted); }
+  .tile .v { font-size: 15px; color: #fff; font-weight: 600; margin-top: 4px; }
+  .bar { height: 8px; background: #1a1a1a; border-radius: 4px; overflow: hidden; }
+  .bar > div { height: 8px; border-radius: 4px; }
+  .btn { min-height: 50px; background: var(--btn); color: #fff; border: none; border-radius: 12px; font-size: 16px;
+    font-weight: 600; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn.ghost { background: transparent; border: 1px dashed #4CAF50; color: var(--green); min-height: 52px; font-size: 15px; }
+  .btn.danger { background: transparent; border: 1px solid #7a3b38; color: var(--red); font-size: 14px; min-height: 44px; }
+  .field { width: 100%; padding: 12px; background: #1a1a1a; border: 1px solid #444; border-radius: 10px; color: var(--text); min-height: 46px; }
+  .hint { background: #3a3320; border: 1px solid #8a6a10; border-radius: 12px; padding: 12px; font-size: 13px; color: #f3e3b0; line-height: 1.5; }
+  .err { background: #3a2220; border: 1px solid #7a3b38; border-radius: 12px; padding: 12px; font-size: 13px; color: #ffcdc9; }
+  .scale { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  .big { font-size: 22px; font-weight: 700; color: #fff; }
+  .list { display: flex; flex-direction: column; gap: 8px; }
+  .item { display: flex; align-items: center; gap: 10px; font-size: 13px; background: var(--card2); border-radius: 10px; padding: 10px 12px; }
+  .pill { font-size: 11px; border-radius: 999px; padding: 3px 8px; white-space: nowrap; }
+  .code { font-size: 28px; letter-spacing: .3em; text-align: center; font-weight: 700; }
+  .center { text-align: center; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <button id="back" class="iconbtn hidden" aria-label="Zurück">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <div class="grow">
+      <div class="brand">BOARLYTICS · KIRRAUTOMAT</div>
+      <h1 id="title">Kirrautomat</h1>
+    </div>
+    <button id="logout" class="iconbtn hidden" aria-label="Abmelden" title="Abmelden">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>
+    </button>
+  </header>
+  <main id="main"><div class="muted center">Lade …</div></main>
+</div>
+
+<script type="module">
+import {
+  initializeApp, getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, onAuthStateChanged, signOut,
+  getFirestore, collection, doc, query, where, orderBy, limit, onSnapshot, updateDoc, addDoc, deleteDoc, serverTimestamp,
+  getFunctions, httpsCallable,
+} from "./fb.js";
+
+const KIRRUNGEN = ["Sägmühle", "Horlacher", "Tiersbach", "Gehrlesklinge", "Ostwind", "Feuchterswald"];
+const INTERVALS = [1, 2, 5, 15, 30, 60];
+
+const $main = document.getElementById("main");
+const $title = document.getElementById("title");
+const $back = document.getElementById("back");
+const $logout = document.getElementById("logout");
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const motorPct = (lvl) => Math.round(50 + (lvl - 1) * 50 / 9);
+const toDate = (ts) => (ts && typeof ts.toDate === "function" ? ts.toDate() : null);
+const hhmm = (d) => d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+function ago(d) {
+  if (!d) return "noch nie";
+  const s = Math.max(0, Math.round((Date.now() - d.getTime()) / 1000));
+  if (s < 60) return "vor " + s + " s";
+  if (s < 3600) return "vor " + Math.round(s / 60) + " min";
+  if (s < 86400) return "vor " + Math.round(s / 3600) + " h";
+  return d.toLocaleDateString("de-DE") + " " + hhmm(d);
+}
+function when(d) {
+  if (!d) return "–";
+  const today = new Date().toDateString() === d.toDateString();
+  return (today ? "heute " : d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) + " ") + hhmm(d);
+}
+function batPct(v) { if (v == null) return null; return Math.max(0, Math.min(100, Math.round((v - 3.3) / 0.9 * 100))); }
+function linkState(dev) {
+  const seen = toDate(dev.lastSeen);
+  const ci = (dev.config && dev.config.checkinMin) || 5;
+  if (!seen) return { color: "#777", text: "noch keine Meldung" };
+  const lateMin = (Date.now() - seen.getTime()) / 60000;
+  if (lateMin <= ci * 2 + 2) return { color: "#66BB6A", text: "verbunden · " + ago(seen) };
+  if (lateMin <= ci * 6 + 10) return { color: "#FFC107", text: "überfällig · " + ago(seen) };
+  return { color: "#ff7961", text: "keine Verbindung · " + ago(seen) };
+}
+
+// ---------------------------------------------------------------------------
+// Firebase: Konfiguration kommt vom Hosting selbst (kein Schlüssel im Repo)
+// ---------------------------------------------------------------------------
+let app, auth, db, fns;
+try {
+  const cfg = await (await fetch("/__/firebase/init.json")).json();
+  if (location.hostname.endsWith(".web.app") || location.hostname.endsWith(".firebaseapp.com")) cfg.authDomain = location.host;
+  app = initializeApp(cfg);
+  auth = getAuth(app);
+  db = getFirestore(app);
+  fns = getFunctions(app, "europe-west3");
+} catch (e) {
+  $main.innerHTML = `<div class="err">Firebase-Konfiguration nicht gefunden. Die Seite funktioniert nur unter kirrautomat.web.app.</div>`;
+  throw e;
+}
+
+// ---------------------------------------------------------------------------
+// Zustand
+// ---------------------------------------------------------------------------
+const state = { user: null, devices: [], screen: "list", currentId: null, cmds: [], events: [], msg: null, durationS: 10 };
+let unsubDevices = null, unsubCmds = null, unsubEvents = null;
+
+function go(screen, id = null) {
+  state.screen = screen;
+  state.msg = null;
+  if (unsubCmds) { unsubCmds(); unsubCmds = null; }
+  if (unsubEvents) { unsubEvents(); unsubEvents = null; }
+  state.cmds = []; state.events = [];
+  state.currentId = id;
+  if (screen === "detail" && id) {
+    const dref = doc(db, "devices", id);
+    unsubCmds = onSnapshot(query(collection(dref, "commands"), orderBy("createdAt", "desc"), limit(5)),
+      (s) => { state.cmds = s.docs.map((d) => ({ id: d.id, ...d.data({ serverTimestamps: "estimate" }) })); render(); },
+      (e) => console.warn(e));
+    unsubEvents = onSnapshot(query(collection(dref, "events"), orderBy("at", "desc"), limit(8)),
+      (s) => { state.events = s.docs.map((d) => ({ id: d.id, ...d.data() })); render(); },
+      (e) => console.warn(e));
+  }
+  render();
+  window.scrollTo(0, 0);
+}
+
+$back.onclick = () => go("list");
+$logout.onclick = () => { if (confirm("Abmelden?")) signOut(auth); };
+
+onAuthStateChanged(auth, (user) => {
+  state.user = user;
+  if (unsubDevices) { unsubDevices(); unsubDevices = null; }
+  if (user) {
+    unsubDevices = onSnapshot(query(collection(db, "devices"), where("owner", "==", user.uid)),
+      (s) => { state.devices = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.name || "").localeCompare(b.name || "")); render(); },
+      (e) => { state.msg = "Lesen nicht möglich: " + e.message; render(); });
+  }
+  go("list");
+});
+setInterval(() => { if (state.user && (state.screen === "list" || state.screen === "detail")) render(); }, 30000);
+
+// ---------------------------------------------------------------------------
+// Darstellung
+// ---------------------------------------------------------------------------
+// Nicht neu zeichnen, solange jemand tippt oder einen Schieber zieht
+let dragging = false, renderLater = false;
+document.addEventListener("pointerdown", (e) => { if (e.target.type === "range") dragging = true; });
+document.addEventListener("pointerup", () => { dragging = false; if (renderLater) { renderLater = false; setTimeout(render, 50); } });
+document.addEventListener("focusout", () => { if (renderLater) { renderLater = false; setTimeout(render, 50); } });
+function busy() {
+  const a = document.activeElement;
+  return dragging || (a && $main.contains(a) && (a.tagName === "SELECT" || (a.tagName === "INPUT" && a.type !== "range")));
+}
+
+function render() {
+  if (state.user && busy()) { renderLater = true; return; }
+  $logout.classList.toggle("hidden", !state.user);
+  if (!state.user) return renderLogin();
+  $back.classList.toggle("hidden", state.screen === "list");
+  if (state.screen === "add") return renderAdd();
+  if (state.screen === "detail") {
+    const dev = state.devices.find((d) => d.id === state.currentId);
+    if (!dev) return go("list");
+    return renderDetail(dev);
+  }
+  renderList();
+}
+
+function renderLogin() {
+  $title.textContent = "Anmelden";
+  $back.classList.add("hidden");
+  $main.innerHTML = `
+    <div class="card">
+      <p class="h2">Testseite Kirrautomat</p>
+      <p class="muted" style="margin:0">Melde dich mit deinem Google-Konto an. Du siehst nur Automaten, die du selbst gekoppelt hast.</p>
+      <button class="btn" id="login">Mit Google anmelden</button>
+    </div>`;
+  document.getElementById("login").onclick = async () => {
+    const provider = new GoogleAuthProvider();
+    try { await signInWithPopup(auth, provider); }
+    catch (e) { if (e.code === "auth/popup-blocked") await signInWithRedirect(auth, provider); else alert("Anmeldung fehlgeschlagen: " + e.message); }
+  };
+}
+
+function renderList() {
+  $title.textContent = "Meine Automaten";
+  const cards = state.devices.map((d) => {
+    const ls = linkState(d);
+    const bp = batPct(d.status && d.status.bat);
+    return `
+      <button class="devcard" data-open="${esc(d.id)}">
+        <div class="row" style="width:100%">
+          <div class="grow">
+            <div class="name">${esc(d.name || "Automat")}</div>
+            <div class="sub">Kirrung: ${esc(d.kirrung || "nicht zugeordnet")}</div>
+          </div>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#aaa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+        </div>
+        <div class="chips">
+          <span class="chip"><span class="dot" style="background:${ls.color}"></span>${esc(ls.text)}</span>
+          <span class="chip">Akku ${bp == null ? "–" : "ca. " + bp + " %"}</span>
+        </div>
+        <div class="muted">Letzte Streuung: ${esc(when(toDate(d.lastSpreadAt)))}${d.lastSpreadDurationS ? " · " + d.lastSpreadDurationS + " s" : ""}</div>
+      </button>`;
+  }).join("");
+  $main.innerHTML = `
+    ${state.msg ? `<div class="err">${esc(state.msg)}</div>` : ""}
+    ${state.devices.length ? cards : `<div class="card"><p class="muted" style="margin:0">Noch kein Automat gekoppelt.</p></div>`}
+    <button class="btn ghost" id="add">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      Automat hinzufügen
+    </button>
+    <p class="muted center">Angemeldet als ${esc(state.user.email || "")}</p>`;
+  $main.querySelectorAll("[data-open]").forEach((b) => (b.onclick = () => go("detail", b.dataset.open)));
+  document.getElementById("add").onclick = () => go("add");
+}
+
+function renderAdd() {
+  $title.textContent = "Automat hinzufügen";
+  $main.innerHTML = `
+    <div class="card">
+      <p class="h2">Kopplungscode eingeben</p>
+      <p class="muted" style="margin:0">Den 6-stelligen Code zeigt der Automat nach dem ersten Kontakt mit dem Server – in der USB-Konsole und im Handy-Protokoll („Kopplungscode: …“).</p>
+      <input id="code" class="field code" inputmode="numeric" maxlength="7" placeholder="000000" autocomplete="one-time-code">
+      <button class="btn" id="claim">Koppeln</button>
+      ${state.msg ? `<div class="err">${esc(state.msg)}</div>` : ""}
+    </div>`;
+  const $code = document.getElementById("code");
+  $code.focus();
+  document.getElementById("claim").onclick = async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const r = await httpsCallable(fns, "claimDevice")({ code: $code.value });
+      go("detail", r.data.id);
+    } catch (e) {
+      state.msg = e.message; ev.target.disabled = false; renderAdd();
+    }
+  };
+}
+
+function cmdLabel(c) {
+  return { pending: ["wartet auf Kontakt", "#FFC107"], sent: ["an Automat gesendet", "#90caf9"], done: ["erledigt", "#66BB6A"],
+           failed: ["fehlgeschlagen", "#ff7961"], expired: ["verfallen", "#999"] }[c.status] || [c.status, "#999"];
+}
+
+function renderDetail(dev) {
+  $title.textContent = dev.name || "Automat";
+  const st = dev.status || {};
+  const cfg = { level: 5, checkinMin: 5, ...(dev.config || {}) };
+  const ls = linkState(dev);
+  const seen = toDate(dev.lastSeen);
+  const next = seen ? new Date(seen.getTime() + cfg.checkinMin * 60000) : null;
+  const bp = batPct(st.bat);
+  const kirrOpts = ["", ...KIRRUNGEN, ...(dev.kirrung && !KIRRUNGEN.includes(dev.kirrung) ? [dev.kirrung] : [])]
+    .map((k) => `<option value="${esc(k)}" ${k === (dev.kirrung || "") ? "selected" : ""}>${k ? esc(k) : "– keine –"}</option>`).join("");
+  const ciOpts = INTERVALS.map((m) => `<option value="${m}" ${m === cfg.checkinMin ? "selected" : ""}>alle ${m} min</option>`).join("");
+  const pending = state.cmds.find((c) => c.status === "pending" || c.status === "sent");
+
+  $main.innerHTML = `
+    <section class="card">
+      <div class="row"><span class="dot" style="background:${ls.color}"></span><span class="grow" style="font-size:14px">${esc(ls.text)}</span></div>
+      ${next ? `<div class="muted">Nächster Kontakt ca. ${hhmm(next)} Uhr (alle ${cfg.checkinMin} min)</div>` : ""}
+      <div>
+        <div class="row label"><span class="grow">Akku Steuerung (18650)</span><span>${st.bat == null ? "–" : st.bat.toFixed(2) + " V · ca. " + bp + " %"}</span></div>
+        <div class="bar" style="margin-top:6px"><div style="width:${bp ?? 0}%;background:${bp == null ? "#555" : bp < 20 ? "#ff7961" : bp < 40 ? "#FFC107" : "#66BB6A"}"></div></div>
+      </div>
+      <div class="row label"><span class="grow">Motor-Akku</span><span>${st.motorBat == null ? "nicht gemessen" : st.motorBat.toFixed(1) + " V"}</span></div>
+      <div class="grid2">
+        <div class="tile"><div class="k">Letzte Streuung</div><div class="v">${esc(when(toDate(dev.lastSpreadAt)))}</div></div>
+        <div class="tile"><div class="k">Letzte Streudauer</div><div class="v">${dev.lastSpreadDurationS ? dev.lastSpreadDurationS + " s · Stufe " + (dev.lastSpreadLevel ?? "–") : "–"}</div></div>
+      </div>
+      <div class="muted">Netz: ${esc(st.rat || "–")} ${st.operator ? "· " + esc(st.operator) : ""} ${st.signal != null ? "· Signal " + st.signal + "/31" : ""} · Firmware ${esc(st.fw || "–")}</div>
+    </section>
+
+    <section class="card">
+      <p class="h2">Sofort streuen</p>
+      <div class="row"><span class="grow label">Streudauer</span><span class="big" id="durv">${state.durationS} s</span></div>
+      <input type="range" id="dur" min="1" max="60" step="1" value="${state.durationS}">
+      <div class="scale"><span>1 s</span><span>60 s</span></div>
+      <button class="btn" id="spread" ${pending ? "disabled" : ""}>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5l11 7-11 7z"/></svg>
+        Jetzt streuen (Stufe ${cfg.level})
+      </button>
+      <div class="muted">Der Automat führt den Befehl beim nächsten Kontakt aus${next ? ", voraussichtlich gegen " + hhmm(next) + " Uhr" : ""}.</div>
+      ${state.cmds.length ? `<div class="list">${state.cmds.map((c) => {
+        const [t, col] = cmdLabel(c);
+        return `<div class="item"><span class="grow">${esc(when(toDate(c.createdAt)))} · ${c.durationS} s · Stufe ${c.level}</span>
+          <span class="pill" style="border:1px solid ${col};color:${col}">${t}</span>
+          ${c.status === "pending" ? `<button class="iconbtn" style="width:32px;height:32px" data-cancel="${esc(c.id)}" aria-label="Zurückziehen">✕</button>` : ""}</div>`;
+      }).join("")}</div>` : ""}
+    </section>
+
+    <section class="card">
+      <p class="h2">Streuweite</p>
+      <div class="row"><span class="grow label">Stufe 1 = kurz · Stufe 10 = weit</span><span class="big" id="lvlv">Stufe ${cfg.level}</span></div>
+      <input type="range" id="lvl" min="1" max="10" step="1" value="${cfg.level}">
+      <div class="scale"><span>1</span><span>5</span><span>10</span></div>
+      <div class="muted" id="lvlhint">Motorleistung ${motorPct(cfg.level)} % · gilt für Sofort-Streuen und Zeitpläne</div>
+    </section>
+
+    <section class="card">
+      <p class="h2">Zuordnung</p>
+      <label class="label" for="name">Name</label>
+      <input id="name" class="field" type="text" maxlength="40" value="${esc(dev.name || "")}">
+      <label class="label" for="kirr">Kirrung</label>
+      <select id="kirr" class="field">${kirrOpts}</select>
+    </section>
+
+    <section class="card">
+      <p class="h2">Verbindung zum Server</p>
+      <select id="ci" class="field">${ciOpts}</select>
+      <div class="hint">Kürzer = Befehle kommen schneller an, braucht aber mehr Strom. Im Testbetrieb bleibt der Automat wach; Tiefschlaf und Zeitpläne kommen im nächsten Schritt.</div>
+    </section>
+
+    <section class="card">
+      <p class="h2">Letzte Ereignisse</p>
+      ${state.events.length ? `<div class="list">${state.events.map((e) =>
+        `<div class="item"><span class="grow">${esc(when(toDate(e.at)))} · Streuung ${e.durationS ?? "–"} s · Stufe ${e.level ?? "–"}</span>
+         <span class="pill" style="border:1px solid ${e.ok ? "#66BB6A" : "#ff7961"};color:${e.ok ? "#66BB6A" : "#ff7961"}">${e.ok ? "ok" : "Fehler"}</span></div>`).join("")}</div>`
+        : `<div class="muted">Noch keine.</div>`}
+    </section>
+
+    ${state.msg ? `<div class="err">${esc(state.msg)}</div>` : ""}
+    <button class="btn danger" id="release">Automat entfernen (z. B. nach Neu-Flashen)</button>
+    <p class="muted center">Geräte-ID ${esc(dev.id)}</p>`;
+
+  const dref = doc(db, "devices", dev.id);
+  const save = async (patch) => {
+    try { await updateDoc(dref, patch); }
+    catch (e) { state.msg = "Speichern fehlgeschlagen: " + e.message; render(); }
+  };
+
+  const $dur = document.getElementById("dur");
+  $dur.oninput = () => { state.durationS = +$dur.value; document.getElementById("durv").textContent = $dur.value + " s"; };
+
+  const $lvl = document.getElementById("lvl");
+  $lvl.oninput = () => {
+    document.getElementById("lvlv").textContent = "Stufe " + $lvl.value;
+    document.getElementById("lvlhint").textContent = "Motorleistung " + motorPct(+$lvl.value) + " % · gilt für Sofort-Streuen und Zeitpläne";
+  };
+  $lvl.onchange = () => save({ config: { ...cfg, level: +$lvl.value } });
+
+  document.getElementById("ci").onchange = (e) => save({ config: { ...cfg, checkinMin: +e.target.value } });
+  document.getElementById("kirr").onchange = (e) => save({ kirrung: e.target.value });
+  const $name = document.getElementById("name");
+  $name.onchange = () => save({ name: $name.value.trim() || "Automat" });
+
+  document.getElementById("spread").onclick = async (ev) => {
+    ev.target.disabled = true;
+    try {
+      await addDoc(collection(dref, "commands"), {
+        type: "spread", durationS: state.durationS, level: cfg.level, status: "pending",
+        createdAt: serverTimestamp(), createdBy: state.user.uid,
+      });
+    } catch (e) { state.msg = "Befehl nicht gespeichert: " + e.message; render(); }
+  };
+  $main.querySelectorAll("[data-cancel]").forEach((b) => (b.onclick = () =>
+    deleteDoc(doc(dref, "commands", b.dataset.cancel)).catch((e) => { state.msg = e.message; render(); })));
+
+  document.getElementById("release").onclick = async () => {
+    if (!confirm("Automat entfernen? Er meldet sich danach mit einem neuen Kopplungscode.")) return;
+    try { await httpsCallable(fns, "releaseDevice")({ id: dev.id }); go("list"); }
+    catch (e) { state.msg = e.message; render(); }
+  };
+}
+</script>
+</body>
+</html>

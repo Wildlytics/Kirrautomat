@@ -1,0 +1,6 @@
+{
+  "name": "kirrautomat-web-src",
+  "private": true,
+  "scripts": { "build": "esbuild fb-entry.js --bundle --format=esm --minify --target=es2020 --outfile=../web/fb.js" },
+  "devDependencies": { "esbuild": "^0.25.0", "firebase": "^13.5.1" }
+}

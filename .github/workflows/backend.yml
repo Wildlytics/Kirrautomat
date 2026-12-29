@@ -1,0 +1,59 @@
+name: Backend testen und bereitstellen
+
+on:
+  push:
+    branches: [main]
+    paths: ["backend/**", ".github/workflows/backend.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Abhängigkeiten
+        run: |
+          npm ci --prefix functions
+          npm ci --prefix test
+      - name: Ende-zu-Ende-Test mit Emulatoren
+        run: npx --yes firebase-tools@16 emulators:exec --project demo-kirrautomat --only auth,firestore,functions "node test/e2e.mjs"
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --prefix functions
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/195937593277/locations/global/workloadIdentityPools/github/providers/github
+          service_account: github-deploy@kirrautomat.iam.gserviceaccount.com
+          create_credentials_file: true
+      - name: Bereitstellen (Funktionen, Regeln, Testseite)
+        run: npx --yes firebase-tools@16 deploy --project kirrautomat --only functions,firestore,hosting --non-interactive --force
+      - name: Adressen
+        run: |
+          echo "Testseite: https://kirrautomat.web.app" >> $GITHUB_STEP_SUMMARY
+          echo "Check-in:  https://europe-west3-kirrautomat.cloudfunctions.net/checkin" >> $GITHUB_STEP_SUMMARY
