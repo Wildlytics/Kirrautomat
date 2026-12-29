@@ -1224,7 +1224,9 @@ void loop() {
     }
   }
 
-  if (g_checkinNow || millis() - g_lastCheckin > (uint32_t)g_checkinMin * 60000UL) {
+  // rtc_nextCheckin liegt nach Fehlern oder offener Rückmeldung früher als das normale Intervall
+  if (g_checkinNow || millis() - g_lastCheckin > (uint32_t)g_checkinMin * 60000UL ||
+      (nowEpoch() && rtc_nextCheckin && (int64_t)nowEpoch() >= rtc_nextCheckin)) {
     bool logIt = g_planLogPending;
     g_checkinNow = false;
     g_planLogPending = false;
