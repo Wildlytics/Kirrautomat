@@ -120,7 +120,8 @@ exports.checkin = onRequest({ cors: false }, async (req, res) => {
       batch.set(devRef.collection("commands").doc(d.c), { status: ok ? "done" : "failed", doneAt: FieldValue.serverTimestamp() }, { merge: true });
     }
     batch.set(devRef.collection("events").doc(), { type: "spread", source: plan ? "zeitplan" : "befehl", cmd: plan ? null : d.c, ok, durationS: s, level: l, at });
-    if (ok) lastSpread = { durationS: s, level: l, at };
+    const ms = t ? t * 1000 : Date.now();
+    if (ok && (!lastSpread || ms >= lastSpread.ms)) lastSpread = { durationS: s, level: l, at, ms };
   }
   const devUpdate = { status, lastSeen: FieldValue.serverTimestamp() };
   if (lastSpread) {
