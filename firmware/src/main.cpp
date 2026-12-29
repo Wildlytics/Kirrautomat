@@ -498,6 +498,7 @@ RTC_DATA_ATTR static bool rtc_driftKnown = false;
 RTC_DATA_ATTR static int64_t rtc_nextCheckin = 0; // echte Zeit des nächsten Kontakts
 RTC_DATA_ATTR static int64_t rtc_lastPlan = 0;    // zuletzt ausgeführter Zeitplan-Termin
 RTC_DATA_ATTR static uint32_t rtc_wakes = 0;
+RTC_DATA_ATTR static bool rtc_presync = false;     // dieses Aufwachen ist der Uhr-Abgleich vor einem Zeitplan
 // Einstellungen (zusätzlich im Flash, damit sie auch nach Stromausfall gelten)
 struct Plan { uint8_t mask; uint8_t mode; int16_t val; uint8_t dur; };
 static Plan g_plans[6];
@@ -959,17 +960,33 @@ static void goToSleep() {
   int64_t target = rtc_nextCheckin;
   if (!now || !target || target <= now) target = now + (int64_t)g_checkinMin * 60;
   bool forPlan = plan && plan < target;
-  if (forPlan) target = plan;
+  rtc_presync = false;
+  if (forPlan) {
+    target = plan;
+    // Vor einem Zeitplan die Uhr frisch abgleichen, wenn der letzte Abgleich länger her ist:
+    // Zwischen-Wecken mit Kontakt zum Server, Vorlauf = Zeit für den Kontakt + Uhr-Toleranz.
+    int64_t unsynced = plan - rtc_syncReal;
+    if (unsynced > PRESYNC_AFTER_S) {
+      int64_t lead = PRESYNC_LEAD_S + (int64_t)(unsynced * CLOCK_TOL);
+      if (lead > 15 * 60) lead = 15 * 60;
+      if (plan - lead > now + 60) {
+        target = plan - lead;
+        rtc_presync = true;
+        forPlan = false;
+      }
+    }
+  }
   int64_t wait = target - now;
   if (!now) wait = (int64_t)g_checkinMin * 60;
-  // Weckzeit in Board-Sekunden; für Zeitpläne 5 s früher, damit pünktlich gestreut wird
-  double boardSec = (double)wait / (1.0 + rtc_drift) - (forPlan ? 5 : 0);
+  // Weckzeit in Board-Sekunden. Für Zeitpläne etwas früher (5 s + Uhr-Toleranz), gestreut wird auf die Sekunde.
+  double early = forPlan ? 5 + wait * CLOCK_TOL : 0;
+  double boardSec = (double)wait / (1.0 + rtc_drift) - early;
   if (boardSec < 2) boardSec = 2;
   time_t tt = (time_t)target;
   struct tm lt;
   localtime_r(&tt, &lt);
   SerialMon.printf("TIEFSCHLAF fuer %.0f s bis %02d:%02d:%02d (%s). BOOT-Taste weckt.\n", boardSec, lt.tm_hour, lt.tm_min, lt.tm_sec,
-                   forPlan ? "Zeitplan" : "Kontakt");
+                   forPlan ? "Zeitplan" : rtc_presync ? "Uhr-Abgleich vor Zeitplan" : "Kontakt");
   Serial.flush();
   delay(50);
 
@@ -1034,7 +1051,8 @@ void setup() {
     uint8_t dur = 0;
     int64_t due = duePlan((int64_t)now + 6, &dur);  // Wecker klingelt bis zu 5 s vor dem Termin
     if (due) runPlan(due, dur);
-    bool checkinDue = wake == ESP_SLEEP_WAKEUP_EXT0 || !rtc_nextCheckin || (int64_t)nowEpoch() >= rtc_nextCheckin - 10;
+    bool checkinDue = wake == ESP_SLEEP_WAKEUP_EXT0 || rtc_presync || !rtc_nextCheckin || (int64_t)nowEpoch() >= rtc_nextCheckin - 10;
+    if (rtc_presync) SerialMon.println(F("Uhr-Abgleich vor dem naechsten Zeitplan."));
     if (checkinDue) {
       g_netBusy = true;
       g_ledMode = 1;

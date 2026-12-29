@@ -5,7 +5,7 @@
 // Board: LilyGO T-SIM7000G (ESP32-WROVER-B), Pins laut LilyGO-Wiki
 // ---------------------------------------------------------------------------
 
-#define FW_VERSION "0.3.1-zeitplan"
+#define FW_VERSION "0.3.2-zeitplan"
 
 // Modem SIM7000G
 #define UART_BAUD      115200
@@ -75,3 +75,8 @@
 #define SPREAD_MAX_S 60           // längste Streudauer pro Befehl
 #define LEVEL_MIN_PCT 50          // Streuweite Stufe 1 (Test: ab 50 % läuft der Motor sauber)
 #define LEVEL_MAX_PCT 100         // Streuweite Stufe 10
+
+// --- Pünktlichkeit der Zeitpläne ---
+#define PRESYNC_AFTER_S 1800      // letzter Uhr-Abgleich älter als 30 min -> vor dem Termin extra abgleichen
+#define PRESYNC_LEAD_S 240        // Vorlauf für den Abgleich-Kontakt (Modem an, Netz, Server: typ. 30-90 s)
+#define CLOCK_TOL 0.02            // angenommene Restungenauigkeit der Board-Uhr (2 %), bis die Messung greift
